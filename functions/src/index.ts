@@ -284,6 +284,24 @@ export const placeOrder = onCall<PlaceOrderInput>(
         preferredCourierId = couriersQuery.docs[0].id;
       }
 
+      // ✅ إيقاف استقبال الطلبات/الصيانة يُفرض على الخادم وليس بإخفاء زر.
+      const platformSnap = await t.get(db.doc("platformSettings/general"));
+      const platform = platformSnap.data() || {};
+      if (platform.maintenanceMode === true) {
+        throw new HttpsError(
+          "unavailable",
+          platform.maintenanceMessage
+            ? String(platform.maintenanceMessage).slice(0, 300)
+            : "التطبيق في صيانة مؤقتة — جرّب بعد قليل",
+        );
+      }
+      if (platform.allowNewOrders === false) {
+        throw new HttpsError(
+          "failed-precondition",
+          "استقبال الطلبات متوقف مؤقتاً — جرّب بعد قليل",
+        );
+      }
+
       const restaurantRef = db.doc(`restaurants/${restaurantId}`);
       const restaurantSnap = await t.get(restaurantRef);
       if (!restaurantSnap.exists || restaurantSnap.data()?.active !== true) throw new HttpsError("failed-precondition", "المطعم غير متاح حالياً");
@@ -2781,6 +2799,45 @@ export const updateSupportTicketStatus = onCall(
       },
     );
 
+    return { ok: true };
+  },
+);
+
+
+// ============================================================================
+// ✅ إعدادات المنصة العامة — الإدارة الكاملة فقط. القراءة العامة للجميع
+//    لأنها تحتوي شعار الصيانة/الدعم، بينما platformSettings/finance تبقى خاصة.
+// ============================================================================
+export const updatePlatformSettings = onCall(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    assertRateLimit(uid, "updatePlatformSettings", 20, 60_000);
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (!isFullAdminRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "الإدارة الكاملة فقط");
+    }
+
+    const data = request.data || {};
+    const update: Record<string, any> = {};
+    if (typeof data.maintenanceMode === "boolean") update.maintenanceMode = data.maintenanceMode;
+    if (typeof data.allowNewOrders === "boolean") update.allowNewOrders = data.allowNewOrders;
+    if (typeof data.maintenanceMessage === "string") {
+      update.maintenanceMessage = data.maintenanceMessage.trim().slice(0, 300);
+    }
+    if (typeof data.supportPhone === "string") {
+      update.supportPhone = data.supportPhone.trim().slice(0, 30);
+    }
+    if (typeof data.supportWhatsapp === "string") {
+      update.supportWhatsapp = data.supportWhatsapp.trim().slice(0, 30);
+    }
+    if (Object.keys(update).length === 0) {
+      throw new HttpsError("invalid-argument", "لا توجد إعدادات صالحة");
+    }
+    update.updatedAt = Timestamp.now();
+    update.updatedBy = uid;
+    await db.doc("platformSettings/general").set(update, { merge: true });
     return { ok: true };
   },
 );

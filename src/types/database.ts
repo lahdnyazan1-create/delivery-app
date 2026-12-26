@@ -421,3 +421,13 @@ export interface SupportMessage {
   body: string;
   createdAt: number;
 }
+
+export interface PlatformSettings {
+  supportPhone?: string;
+  supportWhatsapp?: string;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
+  allowNewOrders?: boolean;
+  updatedAt?: number;
+  updatedBy?: string;
+}

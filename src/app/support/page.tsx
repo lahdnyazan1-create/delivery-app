@@ -7,10 +7,15 @@ import {
   ChevronUp,
   LifeBuoy,
   Loader2,
+  MessageCircle,
+  Phone,
   Send,
   Ticket,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { fetchPlatformSettings } from "@/lib/platformSettings";
+import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
+import type { PlatformSettings } from "@/types/database";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import {
@@ -69,11 +74,16 @@ export default function SupportPage() {
   const [creating, setCreating] = useState(false);
   const [sending, setSending] = useState(false);
   const [showForm, setShowForm] = useState(false);
+  const [settings, setSettings] = useState<PlatformSettings | null>(null);
 
   const selectedTicket = useMemo(
     () => tickets.find((t) => t.id === selectedId) || null,
     [tickets, selectedId],
   );
+
+  useEffect(() => {
+    fetchPlatformSettings().then(setSettings);
+  }, []);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -164,6 +174,36 @@ export default function SupportPage() {
           {showForm ? "إغلاق" : "+ تذكرة جديدة"}
         </button>
       </div>
+
+      {(() => {
+        const whatsappNumber = settings?.supportWhatsapp || SUPPORT_WHATSAPP;
+        const wa = whatsappUrl(
+          whatsappNumber,
+          "مرحباً، أحتاج مساعدة في تطبيق دُغْري",
+        );
+        return (
+          <div className="mb-4 flex flex-wrap gap-2">
+            {settings?.supportPhone && (
+              <a
+                href={`tel:${settings.supportPhone}`}
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-glass-border bg-secondary py-2.5 text-xs font-bold text-foreground"
+              >
+                <Phone className="size-4" /> اتصال بالدعم
+              </a>
+            )}
+            {wa && (
+              <a
+                href={wa}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-emerald-600/30 bg-emerald-500/10 py-2.5 text-xs font-bold text-emerald-500"
+              >
+                <MessageCircle className="size-4" /> واتساب الدعم
+              </a>
+            )}
+          </div>
+        );
+      })()}
 
       {(showForm || tickets.length === 0) && (
         <form onSubmit={handleCreate} className="glass mb-5 space-y-3 rounded-2xl p-4">

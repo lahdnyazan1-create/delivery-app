@@ -32,6 +32,7 @@ import { AnalyticsTab } from "@/components/admin/AnalyticsTab";
 import { FinanceTab } from "@/components/admin/FinanceTab";
 import { ReportsTab } from "@/components/admin/ReportsTab";
 import { SupportTab } from "@/components/admin/SupportTab";
+import { SettingsTab } from "@/components/admin/SettingsTab";
 import {
   ADMIN_PANEL_ROLES,
   ROLE_LABELS_AR,
@@ -53,7 +54,8 @@ type AdminTab =
   | "analytics"
   | "finance"
   | "reports"
-  | "support";
+  | "support"
+  | "settings";
 
 function AdminDashboardContent() {
   const { restaurants, orders, user } = useAppStore();
@@ -75,6 +77,7 @@ function AdminDashboardContent() {
     { key: "support", label: "الدعم", show: canSupport },
     { key: "reports", label: "التقارير", show: canFinance },
     { key: "analytics", label: "الإحصائيات", show: canOps },
+    { key: "settings", label: "الإعدادات", show: canOps },
   ];
   const firstAllowed = tabs.find((t) => t.show)?.key || "orders";
   const [activeTab, setActiveTab] = useState<AdminTab>(firstAllowed);
@@ -126,6 +129,7 @@ function AdminDashboardContent() {
       {effectiveTab === "finance" && <FinanceTab />}
       {effectiveTab === "reports" && <ReportsTab />}
       {effectiveTab === "support" && <SupportTab />}
+      {effectiveTab === "settings" && <SettingsTab />}
     </div>
   );
 }

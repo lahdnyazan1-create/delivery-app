@@ -188,7 +188,8 @@ service cloud.firestore {
 
     // ✅ بيانات إعدادات المنصة المالية — للأدمن فقط
     match /platformSettings/{docId} {
-      allow read: if isAdmin() || isFinance();
+      // ✅ general عام (رسالة الصيانة/الدعم)، finance للإدارة/المالية فقط.
+      allow read: if docId == 'general' || isFinance();
       allow write: if isAdmin();
     }
 

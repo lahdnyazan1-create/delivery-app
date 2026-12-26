@@ -4,6 +4,7 @@
 import { usePathname } from "next/navigation";
 import { BottomNav } from "@/components/layout/BottomNav";
 import { Header } from "@/components/layout/Header";
+import { MaintenanceBanner } from "@/components/layout/MaintenanceBanner";
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -38,6 +39,7 @@ export function AppShell({
         تخطَّ إلى المحتوى الرئيسي
       </a>
       {!shouldHideHeader && <Header />}
+      {!shouldHideHeader && <MaintenanceBanner />}
       <main
         id="main-content"
         tabIndex={-1}
