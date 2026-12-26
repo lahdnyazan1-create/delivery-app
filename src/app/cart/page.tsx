@@ -20,6 +20,8 @@ import { SwipeButton } from "@/components/checkout/SwipeButton";
 import { useAppStore } from "@/store/useAppStore";
 import { useCartStore } from "@/store/useCartStore";
 import { formatPrice } from "@/constants/currency";
+import { fetchAddresses, formatSavedAddress } from "@/lib/addresses";
+import type { SavedAddress } from "@/types/database";
 
 export default function CartPage() {
   const router = useRouter();
@@ -47,6 +49,8 @@ export default function CartPage() {
 
   const { subtotal, discount, deliveryFee, total } = getCartTotal();
 
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
   const [promoInput, setPromoInput] = useState("");
   const [promoMsg, setPromoMsg] = useState("");
   const [checkoutError, setCheckoutError] = useState("");
@@ -65,6 +69,32 @@ export default function CartPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.address]);
 
+  // ✅ تحميل دفتر العناوين — لا نستبدل نصاً كتبه المستخدم للتو
+  useEffect(() => {
+    if (!user?.uid) {
+      setSavedAddresses([]);
+      return;
+    }
+    let alive = true;
+    fetchAddresses(user.uid)
+      .then((list) => {
+        if (!alive) return;
+        setSavedAddresses(list);
+        if (deliveryAddressDetails.trim().length < 3 && list.length > 0) {
+          const preferred =
+            list.find((a) => a.id === user.defaultAddressId) || list[0];
+          setSelectedAddressId(preferred.id);
+          setDeliveryAddressDetails(formatSavedAddress(preferred));
+          if (preferred.zoneId) setSelectedZoneId(preferred.zoneId);
+        }
+      })
+      .catch((e) => console.warn("addresses load failed", e));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.uid]);
+
   const hasZone = Boolean(selectedZoneId);
   const hasAddressDetails = Boolean(deliveryAddressDetails.trim().length >= 3);
   const canCheckout = Boolean(
@@ -72,7 +102,19 @@ export default function CartPage() {
   );
   const cartRestaurant = getRestaurant(cartRestaurantId || "");
 
+  const applySavedAddress = (address: SavedAddress) => {
+    setSelectedAddressId(address.id);
+    setDeliveryAddressDetails(formatSavedAddress(address));
+    if (address.zoneId) setSelectedZoneId(address.zoneId);
+  };
+
   const useSavedAddress = () => {
+    const preferred =
+      savedAddresses.find((a) => a.id === user?.defaultAddressId) || savedAddresses[0];
+    if (preferred) {
+      applySavedAddress(preferred);
+      return;
+    }
     if (user?.address) setDeliveryAddressDetails(user.address);
   };
 
@@ -229,6 +271,32 @@ export default function CartPage() {
               </button>
             ) : (
               <>
+                {savedAddresses.length > 0 && (
+                  <div className="mb-3">
+                    <p className="mb-2 text-xs font-bold text-foreground-muted">
+                      عناوينك المحفوظة
+                    </p>
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                      {savedAddresses.map((address) => (
+                        <button
+                          key={address.id}
+                          type="button"
+                          onClick={() => applySavedAddress(address)}
+                          className={`shrink-0 rounded-xl border px-3 py-2 text-right text-[11px] font-bold transition ${
+                            selectedAddressId === address.id
+                              ? "border-primary bg-primary/15 text-primary"
+                              : "border-glass-border bg-secondary text-foreground-muted"
+                          }`}
+                        >
+                          <span className="block">{address.label}</span>
+                          <span className="block font-normal">
+                            {formatSavedAddress(address).slice(0, 38)}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <p className="mb-2 text-xs font-bold text-foreground-muted">
                   اختر منطقتك
                 </p>

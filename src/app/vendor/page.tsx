@@ -12,6 +12,8 @@ import { playSound, triggerHaptic } from "@/lib/sound-haptics";
 import { STATUS_LABELS_AR } from "@/constants/orderStatuses";
 import { subscribeRestaurantOrders } from "@/lib/firestore";
 import { formatPrice } from "@/constants/currency";
+import { MenuManager } from "@/components/vendor/MenuManager";
+import { VendorFinance } from "@/components/vendor/VendorFinance";
 import type { Order, OrderStatus } from "@/types/database";
 
 function VendorDashboardContent() {
@@ -20,7 +22,7 @@ function VendorDashboardContent() {
 
   const myRestaurant = useMemo(() => restaurants.find((r) => r.ownerId === user?.uid), [restaurants, user]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [tab, setTab] = useState<"active" | "history">("active");
+  const [tab, setTab] = useState<"active" | "history" | "menu" | "finance">("active");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [actingOn, setActingOn] = useState<string | null>(null);
   const [requestingCourierFor, setRequestingCourierFor] = useState<string | null>(null);
@@ -159,8 +161,18 @@ function VendorDashboardContent() {
         <button type="button" onClick={() => setTab("history")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "history" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           السجل ({historyOrders.length})
         </button>
+        <button type="button" onClick={() => setTab("menu")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "menu" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+          القائمة
+        </button>
+        <button type="button" onClick={() => setTab("finance")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "finance" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+          المالية
+        </button>
       </div>
 
+      {tab === "menu" && <MenuManager restaurantId={myRestaurant.id} />}
+      {tab === "finance" && <VendorFinance restaurantId={myRestaurant.id} />}
+
+      {tab !== "menu" && tab !== "finance" && (
       <section className="space-y-3 pb-8">
         {visibleOrders.length === 0 ? (
           <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
@@ -279,6 +291,7 @@ function VendorDashboardContent() {
           })
         )}
       </section>
+      )}
     </AppShell>
   );
 }

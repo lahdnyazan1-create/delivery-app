@@ -22,6 +22,7 @@ import { deleteMyAccount, resendVerificationEmail } from "@/lib/account";
 import { auth } from "@/lib/firebase";
 import { useToastStore } from "@/store/useToastStore";
 import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
+import { AddressBook } from "@/components/profile/AddressBook";
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -185,8 +186,10 @@ export default function ProfilePage() {
         </div>
       )}
 
+      {isAuthenticated && <AddressBook />}
+
       <div className="glass mb-5 space-y-3 rounded-2xl p-4" dir="rtl">
-        <p className="text-sm font-bold text-right">عنوان التوصيل</p>
+        <p className="text-sm font-bold text-right">العنوان السريع / GPS</p>
         <textarea
           value={address}
           onChange={(e) => setDraftAddress(e.target.value)}

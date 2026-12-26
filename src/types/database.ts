@@ -25,6 +25,28 @@ export interface UserProfile {
   referredByCode?: string | null;
   /** توكنات Push للإشعارات */
   fcmTokens?: string[];
+  /** ✅ العنوان الافتراضي المختار من دفتر العناوين */
+  defaultAddressId?: string | null;
+}
+
+/** ✅ عنوان محفوظ للزبون — يدعم عدة عناوين بدون اشتراط GPS */
+export interface SavedAddress {
+  id: string;
+  label: string;
+  governorate?: string;
+  town: string;
+  area?: string;
+  neighborhood?: string;
+  street: string;
+  landmark?: string;
+  details?: string;
+  phone: string;
+  zoneId?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  isDefault?: boolean;
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 export interface Restaurant {
