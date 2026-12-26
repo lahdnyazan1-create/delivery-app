@@ -85,13 +85,17 @@ service cloud.firestore {
         && request.resource.data.name is string
         && request.resource.data.price is number
         && request.resource.data.price >= 0
-        && request.resource.data.restaurantId is string;
+        && request.resource.data.restaurantId is string
+        && request.resource.data.get('addons', []) is list
+        && request.resource.data.get('addons', []).size() <= 20;
       allow update: if isAdmin()
         || (isRestaurantOwner(resource.data.restaurantId)
             && request.resource.data.restaurantId == resource.data.restaurantId
             && request.resource.data.name is string
             && request.resource.data.price is number
-            && request.resource.data.price >= 0);
+            && request.resource.data.price >= 0
+            && request.resource.data.get('addons', []) is list
+            && request.resource.data.get('addons', []).size() <= 20);
       allow delete: if isAdmin() || isRestaurantOwner(resource.data.restaurantId);
     }
     // ✅ أكواد الخصم: قراءة للأدمن فقط — التحقق من صلاحية كود يتم عبر

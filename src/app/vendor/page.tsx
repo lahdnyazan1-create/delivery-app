@@ -231,6 +231,11 @@ function VendorDashboardContent() {
                           <span className="text-foreground font-bold">{item.quantity}x {item.name}</span>
                           <span className="font-mono text-foreground-muted">{formatPrice(item.price * item.quantity)}</span>
                         </div>
+                        {item.selectedAddons && item.selectedAddons.length > 0 && (
+                          <span className="text-[11px] text-foreground-muted">
+                            ➕ {item.selectedAddons.map((a) => a.name).join("، ")}
+                          </span>
+                        )}
                         {item.notes && <span className="text-[11px] text-amber-400 mt-0.5">📝 {item.notes}</span>}
                       </div>
                     ))}

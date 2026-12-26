@@ -313,8 +313,16 @@ export const placeOrder = onCall<PlaceOrderInput>(
               throw new HttpsError("invalid-argument", `إضافة غير معروفة لهذا الطبق: ${sel?.name || sel.id}`);
             }
             seenAddonIds.add(sel.id);
-            addonsPrice += stored.price || 0;
-            validatedAddons.push({ id: stored.id, name: stored.name, price: stored.price });
+            const addonPrice = Number(stored.price);
+            if (!Number.isFinite(addonPrice) || addonPrice < 0 || addonPrice > 1000) {
+              throw new HttpsError("failed-precondition", `سعر الإضافة غير صالح: ${stored.name || stored.id}`);
+            }
+            addonsPrice += addonPrice;
+            validatedAddons.push({
+              id: String(stored.id),
+              name: String(stored.name || "").slice(0, 80),
+              price: addonPrice,
+            });
           }
         }
         // ✅ حساب السعر بشكل صحيح (سعر الطبق + الإضافات) × الكمية

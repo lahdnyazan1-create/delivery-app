@@ -12,7 +12,7 @@ import { useToastStore } from "@/store/useToastStore";
 import { addDish, deleteDish, updateDish } from "@/lib/firestore";
 import { ImageUploader } from "@/components/ui/ImageUploader";
 import { formatPrice } from "@/constants/currency";
-import type { Dish } from "@/types/database";
+import type { Dish, DishAddon } from "@/types/database";
 
 const emptyForm = {
   name: "",
@@ -21,6 +21,7 @@ const emptyForm = {
   category: "أطباق رئيسية",
   image: "",
   available: true,
+  addons: [] as DishAddon[],
 };
 
 export function MenuManager({ restaurantId }: { restaurantId: string }) {
@@ -33,6 +34,8 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
   const [form, setForm] = useState(emptyForm);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [addonName, setAddonName] = useState("");
+  const [addonPrice, setAddonPrice] = useState(0);
 
   const categories = useMemo(
     () => Array.from(new Set(myDishes.map((d) => d.category).filter(Boolean))),
@@ -41,7 +44,9 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
 
   const reset = () => {
     setEditingId(null);
-    setForm(emptyForm);
+    setForm({ ...emptyForm, addons: [] });
+    setAddonName("");
+    setAddonPrice(0);
   };
 
   const startEdit = (dish: Dish) => {
@@ -53,6 +58,7 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
       category: dish.category || "أطباق رئيسية",
       image: dish.image || "",
       available: dish.available !== false,
+      addons: (dish.addons || []).map((a) => ({ ...a })),
     });
   };
 
@@ -73,6 +79,7 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
           category: form.category.trim() || "أطباق رئيسية",
           image: form.image || "",
           available: form.available,
+          addons: form.addons,
         });
         useToastStore.getState().success("تم حفظ الطبق");
       } else {
@@ -84,6 +91,7 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
           category: form.category.trim() || "أطباق رئيسية",
           image: form.image || undefined,
           available: form.available,
+          addons: form.addons,
           createdAt: Date.now(),
         });
         useToastStore.getState().success("أُضيف الطبق");
@@ -196,6 +204,72 @@ export function MenuManager({ restaurantId }: { restaurantId: string }) {
           />
           متوفر للطلب الآن
         </label>
+
+        {/* ✅ إضافات/خيارات الطبق — يراها الزبون في نافذة الطبق */}
+        <div className="space-y-2 rounded-xl border border-glass-border bg-secondary/60 p-3">
+          <p className="text-[11px] font-bold text-foreground-muted">
+            إضافات اختيارية (جبنة، صوص، حجم…)
+          </p>
+          {form.addons.length > 0 && (
+            <ul className="space-y-1">
+              {form.addons.map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-2 text-xs">
+                  <span>{a.name}</span>
+                  <span className="flex items-center gap-2">
+                    <span className="font-mono text-foreground-muted">+{formatPrice(a.price)}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm({ ...form, addons: form.addons.filter((x) => x.id !== a.id) })
+                      }
+                      className="text-danger"
+                      aria-label={`حذف ${a.name}`}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={addonName}
+              onChange={(e) => setAddonName(e.target.value)}
+              placeholder="اسم الإضافة"
+              className="min-w-0 flex-1 rounded-lg border border-glass-border bg-background px-2 py-1.5 text-xs"
+            />
+            <input
+              type="number"
+              min={0}
+              step="0.5"
+              value={addonPrice}
+              onChange={(e) => setAddonPrice(Number(e.target.value))}
+              className="w-20 rounded-lg border border-glass-border bg-background px-2 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const name = addonName.trim();
+                if (!name) return;
+                if (!Number.isFinite(addonPrice) || addonPrice < 0) return;
+                setForm({
+                  ...form,
+                  addons: [
+                    ...form.addons,
+                    { id: `a-${Date.now()}-${form.addons.length}`, name, price: addonPrice },
+                  ],
+                });
+                setAddonName("");
+                setAddonPrice(0);
+              }}
+              className="rounded-lg bg-primary/15 px-2.5 text-xs font-bold text-primary"
+              aria-label="إضافة خيار"
+            >
+              <Plus className="size-3.5" />
+            </button>
+          </div>
+        </div>
         <button
           type="submit"
           disabled={busy}

@@ -211,6 +211,11 @@ export function OrdersTab() {
                       </span>
                       <span>{formatPrice(item.price * item.quantity)}</span>
                     </div>
+                    {item.selectedAddons && item.selectedAddons.length > 0 && (
+                      <span className="text-[10px] text-foreground-muted">
+                        ➕ {item.selectedAddons.map((a) => a.name).join("، ")}
+                      </span>
+                    )}
                     {item.notes && (
                       <span className="text-[10px] text-amber-500 mt-0.5">
                         📝 {item.notes}

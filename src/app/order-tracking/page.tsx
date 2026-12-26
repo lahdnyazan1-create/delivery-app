@@ -372,8 +372,13 @@ export default function OrderTrackingPage() {
               key={item.dishId || item.id}
               className="flex justify-between text-sm text-foreground-muted"
             >
-              <span>
+              <span className="min-w-0">
                 {item.quantity}× {item.name}
+                {item.selectedAddons && item.selectedAddons.length > 0 && (
+                  <span className="block text-[11px] text-foreground-muted/80">
+                    + {item.selectedAddons.map((a) => a.name).join("، ")}
+                  </span>
+                )}
               </span>
               {/* ✅ سعر البند يشمل الإضافات (يحسبها الخادم) — سابقاً كان
                   مجموع البنود لا يطابق الإجمالي المعروض عند وجود إضافات */}
