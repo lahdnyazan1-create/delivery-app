@@ -14,6 +14,8 @@ import { subscribeRestaurantOrders, setRestaurantAcceptingOrders } from "@/lib/f
 import { formatPrice } from "@/constants/currency";
 import { MenuManager } from "@/components/vendor/MenuManager";
 import { VendorFinance } from "@/components/vendor/VendorFinance";
+import { OpeningHoursEditor } from "@/components/vendor/OpeningHoursEditor";
+import { isWithinOpeningHours } from "@/lib/openingHours";
 import type { Order, OrderStatus } from "@/types/database";
 
 function VendorDashboardContent() {
@@ -126,7 +128,9 @@ function VendorDashboardContent() {
               {!myRestaurant.active
                 ? "مغلق من الإدارة"
                 : isAccepting
-                  ? "يستقبل الطلبات"
+                  ? isWithinOpeningHours(myRestaurant.openingHours)
+                    ? "يستقبل الطلبات"
+                    : "خارج ساعات العمل"
                   : "موقوف مؤقتاً — لا يستقبل طلبات"}
             </p>
           </div>
@@ -163,6 +167,8 @@ function VendorDashboardContent() {
           <p className="text-[11px] font-bold text-foreground-muted">قيد التنفيذ</p>
         </div>
       </div>
+
+      <OpeningHoursEditor restaurant={myRestaurant} />
 
       <div className="mb-5 flex rounded-2xl bg-secondary p-1 border border-glass-border">
         <button type="button" onClick={() => setTab("active")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "active" ? "bg-primary text-white" : "text-foreground-muted"}`}>

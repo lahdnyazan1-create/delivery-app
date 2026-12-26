@@ -13,6 +13,7 @@ import Image from "next/image";
 import { Clock, Star } from "lucide-react";
 import { motion } from "framer-motion";
 import type { Restaurant } from "@/types/database";
+import { isWithinOpeningHours } from "@/lib/openingHours";
 
 type RestaurantShelfProps = {
   title: string;
@@ -63,9 +64,10 @@ export function RestaurantShelf({
                         className="object-cover transition-transform duration-500 hover:scale-110"
                       />
                     )}
-                    {restaurant.acceptingOrders === false && (
+                    {(restaurant.acceptingOrders === false ||
+                      !isWithinOpeningHours(restaurant.openingHours)) && (
                       <span className="absolute inset-0 flex items-center justify-center bg-background/65 text-xs font-extrabold text-foreground backdrop-blur-[1px]">
-                        موقوف مؤقتاً
+                        {restaurant.acceptingOrders === false ? "موقوف مؤقتاً" : "خارج الدوام"}
                       </span>
                     )}
                     {restaurant.promoTag && (

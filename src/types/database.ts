@@ -73,8 +73,18 @@ export interface Restaurant {
   active: boolean;
   /** ✅ ظاهر للزبائن لكنه أوقف استقبال الطلبات مؤقتاً */
   acceptingOrders?: boolean;
+  openingHours?: OpeningHours | null;
   createdAt?: number;
   updatedAt?: number;
+}
+
+export interface OpeningHours {
+  /** HH:MM (24h) */
+  open: string;
+  /** HH:MM (24h) — إن كان أقل من open فهذا دوام ليلي يعبر منتصف الليل */
+  close: string;
+  /** أيام العمل 0=الأحد … 6=السبت — فارغة = كل الأيام */
+  days: number[];
 }
 
 export interface DishAddon {

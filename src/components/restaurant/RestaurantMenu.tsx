@@ -17,6 +17,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
+import { isWithinOpeningHours } from "@/lib/openingHours";
 import { ArrowLeft, Clock, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -174,11 +175,15 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
             <h1 className="text-2xl font-extrabold text-foreground">
               {restaurant.name}
             </h1>
-            {(!restaurant.active || restaurant.acceptingOrders === false) && (
+            {(!restaurant.active ||
+              restaurant.acceptingOrders === false ||
+              !isWithinOpeningHours(restaurant.openingHours)) && (
               <p className="mt-2 rounded-xl bg-primary/15 px-3 py-2 text-sm font-bold text-primary">
                 {!restaurant.active
                   ? "هذا المطعم مغلق حالياً"
-                  : "المطعم أوقف استقبال الطلبات مؤقتاً — تستطيع تصفح القائمة الآن"}
+                  : restaurant.acceptingOrders === false
+                    ? "المطعم أوقف استقبال الطلبات مؤقتاً — تستطيع تصفح القائمة الآن"
+                    : "خارج ساعات العمل — تستطيع تصفح القائمة الآن"}
               </p>
             )}
             <p className="mt-1 text-sm text-foreground-muted">

@@ -339,6 +339,17 @@ export const setRestaurantAcceptingOrders = async (
   });
 };
 
+/** ✅ ساعات عمل المطعم — null يعني بلا قيود */
+export const setRestaurantOpeningHours = async (
+  restaurantId: string,
+  openingHours: import("@/types/database").OpeningHours | null,
+) => {
+  await updateDoc(doc(db, "restaurants", restaurantId), {
+    openingHours,
+    updatedAt: serverTimestamp(),
+  });
+};
+
 /** ✅ عمولة المطعم في مستند خاص (غير مقروء للعامة) */
 export const setRestaurantCommission = async (
   restaurantId: string,

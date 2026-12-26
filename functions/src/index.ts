@@ -265,6 +265,12 @@ export const placeOrder = onCall<PlaceOrderInput>(
       if (restaurantSnap.data()?.acceptingOrders === false) {
         throw new HttpsError("failed-precondition", "المطعم أوقف استقبال الطلبات مؤقتاً — جرّب لاحقاً");
       }
+      if (!isWithinOpeningHours(restaurantSnap.data()?.openingHours)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "المطعم خارج ساعات العمل حالياً — جرّب في وقت آخر",
+        );
+      }
       const restaurant = restaurantSnap.data()!;
 
       const zoneRef = db.doc(`zones/${zoneId}`);
@@ -1890,3 +1896,42 @@ export const generateDailyReport = onCall<{ date?: string }>(
     return { ok: true, report };
   },
 );
+
+
+/** ✅ فحص ساعات العمل بتوقيت فلسطين — نفس منطق العميل، والخادم هو الحكم. */
+function isWithinOpeningHours(hours: any): boolean {
+  if (!hours || typeof hours.open !== "string" || typeof hours.close !== "string") return true;
+  const toMin = (v: string) => {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(v);
+    if (!m) return null;
+    const h = Number(m[1]);
+    const min = Number(m[2]);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  };
+  const open = toMin(hours.open);
+  const close = toMin(hours.close);
+  if (open === null || close === null || open === close) return true;
+
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: REPORTS_TZ,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+  const dayMap: Record<string, number> = {
+    Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6,
+  };
+  const day = dayMap[get("weekday")] ?? new Date().getDay();
+  const minutes = (Number(get("hour")) % 24) * 60 + Number(get("minute"));
+  const days: number[] =
+    Array.isArray(hours.days) && hours.days.length > 0
+      ? hours.days.map(Number).filter((d: number) => d >= 0 && d <= 6)
+      : [0, 1, 2, 3, 4, 5, 6];
+  if (open < close) return days.includes(day) && minutes >= open && minutes < close;
+  if (minutes >= open) return days.includes(day);
+  if (minutes < close) return days.includes((day + 6) % 7);
+  return false;
+}
