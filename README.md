@@ -55,16 +55,34 @@ firebase deploy --only functions
 
 - إنشاء/تعديل الطلبات والمحافظ والأكواد عبر Cloud Functions فقط.
 - قراءة ملفات المستخدمين محصورة بصاحبها/الأدمن؛ هاتف المندوب يُنسخ إلى الطلب.
+- **قائمة الطلبات المتاحة للمناديب** تأتي من `orderBoard` المُجرَّد (بلا اسم/هاتف/عنوان الزبون)، وتُحذف فور الإسناد. لا يقرأ المندوب أي طلب غير مسند إليه.
 - التقييمات غير مقروءة علناً (العرض عبر `getRestaurantRatings` بالاسم فقط).
 - رفع الصور: أدمن أو مالك المطعم/الطبق، نوع صورة وحجم ≤ 5MB، والحذف مسموح.
 - `next.config.mjs`: CSP بلا `unsafe-eval` في الإنتاج، `Permissions-Policy`،
   ونطاقات صور محدودة.
 - حدّ معدّل داخل الدوال (`placeOrder` 8/دقيقة، `checkPromo` 20/دقيقة).
 
-## سجلات مالية
+## السجلات المالية
 
-كل طلب مُسلَّم يكتب مستنداً في `ledger/{orderId}`. تسوية كاش المندوب تكتب
-مستنداً في `settlements` قبل تصفير المحفظة.
+كل طلب مُسلَّم يكتب `ledger/{orderId}` ويحدّث **ذرّياً**:
+- `restaurantWallets/{id}.pendingBalance` = صافي الطعام − عمولة المطعم.
+- `driverWallets/{id}.totalEarnings` = رسم التوصيل (أرباح المندوب).
+- `driverWallets/{id}.cashDueToAdmin` = المحصل − أرباح المندوب.
+- `platformWallet/main.commissionRevenue` = العمولة.
+
+عمولة كل مطعم من `restaurants/{id}.commissionPercent` (0-100، افتراضياً 0)
+أو `platformSettings/finance.defaultCommissionPercent`. لا توجد نسبة ثابتة
+مفروضة في الكود.
+
+تسوية المندوب (`settleDriverCash`) تأخذ المبلغ المستلم فعلياً، تسجّل
+`settlements`، ترحّل العجز، وتصفّر المحفظة داخل معاملة واحدة. صرف مستحقات
+المطعم (`settleRestaurantPayable`) يسجّل `restaurantPayouts` + `ledger`
+ويخصم الرصيد داخل معاملة واحدة.
+
+## واتساب والدعم
+
+- أزرار `wa.me` تفتح رسالة جاهزة — **لا تُرسل تلقائياً**؛ المستخدم يضغط إرسال.
+- اضبط `NEXT_PUBLIC_ADMIN_WHATSAPP` (صيغة دولية بلا +) لإظهار زر دعم الإدارة.
 
 ## ملاحظات معروفة
 

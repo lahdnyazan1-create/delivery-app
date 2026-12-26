@@ -1,6 +1,8 @@
 // ✅ رفع رقم النسخة يحذف كاش الأجهزة القديم تلقائياً عند تحديث الـ SW
 // (activate يحذف كل المفاتيح المخالفة) — ضروري بعد كل نشر تغييرات واجهة
-const CACHE = "daghri-v1";
+// ⚠️ ارفع الرقم مع كل نشر يغيّر الأصول الثابتة
+const CACHE = "daghri-v2";
+const CACHE_PREFIX = "daghri-";
 const ASSETS = [
   "/",
   "/offline",
@@ -24,7 +26,9 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)),
+          keys
+            .filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE)
+            .map((k) => caches.delete(k)),
         ),
       )
       .then(() => self.clients.claim()),
@@ -43,6 +47,11 @@ self.addEventListener("fetch", (event) => {
   //    unexpected error" — وطلبات firebase-messaging-sw أيضاً خارجية.
   //    كذلك نتجاهل بروتوكولات المتصفح الداخلية (chrome-extension: ...)
   if (!req.url.startsWith(self.location.origin)) return;
+
+  // ✅ لا نتدخل في طلبات API أو RSC أو Firestore المحلية — الكاش للأصول
+  //    الثابتة والتنقلات فقط، حتى لا تُخزَّن بيانات جلسة/طلبات في الـ SW.
+  const url = new URL(req.url);
+  if (url.pathname.startsWith("/api/") || url.searchParams.has("_rsc")) return;
 
   // ✅ التنقلات (فتح الصفحات): الشبكة أولاً (محتوى طازج)، وعند فشلها
   //    نرجع للكاش، وعند غيابهما نعرض /offline — سابقاً كان فشل التنقل
@@ -64,7 +73,14 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // باقي الأصول المحلية: كاش أولاً مع تحديث خلفي
+  // ✅ الأصول الثابتة فقط (سكربتات/أنماط/خطوط/صور) — لا كاش لأي HTML آخر
+  const isStaticAsset =
+    url.pathname.startsWith("/_next/static/") ||
+    url.pathname.startsWith("/icons/") ||
+    ["style", "script", "font", "image"].includes(req.destination);
+  if (!isStaticAsset) return;
+
+  // الأصول المحلية: كاش أولاً مع تحديث خلفي
   event.respondWith(
     caches.match(req).then((cached) => {
       const fetchPromise = fetch(req)

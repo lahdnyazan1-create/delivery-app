@@ -13,7 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Phone, XCircle, Star } from "lucide-react";
+import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { OrderStageTracker } from "@/components/tracking/OrderStageTracker";
 import { RatingDialog } from "@/components/restaurant/RatingDialog";
@@ -21,6 +21,11 @@ import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { formatPrice } from "@/constants/currency";
 import type { OrderStatus } from "@/types/database";
+import {
+  SUPPORT_WHATSAPP,
+  orderWhatsAppMessage,
+  whatsappUrl,
+} from "@/lib/contact";
 
 const STEPS: OrderStatus[] = [
   "Pending",
@@ -149,6 +154,33 @@ export default function OrderTrackingPage() {
 
   const stepIndex = STEPS.indexOf(activeOrder.status);
   const isCancelled = activeOrder.status === "Cancelled";
+  const statusHistory = activeOrder.statusHistory || [];
+  const courierWhatsApp = whatsappUrl(
+    activeOrder.courierPhone,
+    orderWhatsAppMessage({
+      orderId: activeOrder.id,
+      restaurantName: activeOrder.restaurantName,
+      statusLabel: STEP_LABELS[activeOrder.status],
+      side: "customer",
+    }),
+  );
+  const supportWhatsApp = whatsappUrl(
+    SUPPORT_WHATSAPP,
+    `مرحباً، أحتاج مساعدة بخصوص طلب #${activeOrder.id.slice(-6)}`,
+  );
+  const historyTime = (at: any): string => {
+    const ms =
+      at && typeof at === "object" && typeof at.toMillis === "function"
+        ? at.toMillis()
+        : typeof at === "number"
+          ? at
+          : null;
+    if (!ms) return "";
+    return new Date(ms).toLocaleString("ar-EG", {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+  };
 
   return (
     <AppShell hideNav>
@@ -182,6 +214,11 @@ export default function OrderTrackingPage() {
             لم يُنفَّذ هذا الطلب — يمكنك إعادة الطلب من سلتك أو بدء طلب جديد
             وقتما تشاء.
           </p>
+          {activeOrder.cancelReason && (
+            <p className="mt-2 rounded-xl bg-danger/10 px-3 py-2 text-xs font-bold text-danger">
+              سبب الإلغاء: {activeOrder.cancelReason}
+            </p>
+          )}
           <Link
             href="/"
             className="mt-4 inline-flex rounded-2xl bg-primary px-5 py-3 text-sm font-bold text-white"
@@ -260,6 +297,17 @@ export default function OrderTrackingPage() {
             <Phone className="size-4" aria-hidden /> الاتصال بالمندوب
           </a>
         )}
+        {activeOrder.status === "OutForDelivery" && courierWhatsApp && (
+          <a
+            href={courierWhatsApp}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3 text-sm font-bold text-white transition active:scale-95"
+            title="يفتح واتساب برسالة جاهزة — أنت من يضغط إرسال"
+          >
+            <MessageCircle className="size-4" aria-hidden /> واتساب
+          </a>
+        )}
         {(activeOrder.status === "Pending" || activeOrder.status === "Accepted") && (
           <button
             type="button"
@@ -292,6 +340,26 @@ export default function OrderTrackingPage() {
           </div>
         )}
       </div>
+
+      {statusHistory.length > 0 && (
+        <div className="glass mb-5 rounded-3xl p-4">
+          <p className="mb-3 text-sm font-bold">السجل الزمني للطلب</p>
+          <ol className="space-y-2">
+            {statusHistory.map((event, i) => (
+              <li key={`${event.status}-${i}`} className="flex items-start gap-3">
+                <span className="mt-1 flex size-2 shrink-0 rounded-full bg-accent" />
+                <div>
+                  <p className="text-xs font-bold">{STEP_LABELS[event.status]}</p>
+                  <p className="text-[11px] text-foreground-muted">
+                    {historyTime(event.at)}
+                    {event.reason ? ` · ${event.reason}` : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
 
       <div className="glass rounded-3xl p-4">
         <p className="mb-1 text-sm font-bold">تفاصيل الطلب</p>
@@ -328,6 +396,17 @@ export default function OrderTrackingPage() {
       </div>
 
       {/* ✅ نافذة التقييم — تفتح تلقائياً عند الاستلام أو بزر "قيّم طلبك" */}
+      {supportWhatsApp && (
+        <a
+          href={supportWhatsApp}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="no-select touch-target mb-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground-muted"
+        >
+          <Headphones className="size-4" aria-hidden /> تواصل مع الدعم عبر واتساب
+        </a>
+      )}
+
       <RatingDialog
         orderId={activeOrder.id}
         restaurantName={activeOrder.restaurantName}

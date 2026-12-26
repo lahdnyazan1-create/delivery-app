@@ -32,6 +32,8 @@ import {
   UserProfile,
   Zone,
   DriverWallet,
+  OrderBoardEntry,
+  Settlement,
 } from "@/types/database";
 
 export const fetchRestaurants = async (): Promise<Restaurant[]> => {
@@ -108,14 +110,17 @@ export const subscribeOrders = (
  */
 
 /**
- * ✅ اشتراك خاص بلوحة المندوب: يجلب الطلبات المسندة للمندوب + الطلبات المتاحة (Ready).
+ * ✅ اشتراك لوحة المندوب:
+ *    - q1: الطلبات المسندة إليه فقط (بيانات كاملة — بعد الإسناد).
+ *    - q2: بطاقات orderBoard المتاحة (بلا بيانات زبون).
+ *    - q3: دعوات الأولوية الموجهة إليه من orderBoard.
+ *    لا يقرأ المندوب أي طلب غير مسند إليه من مجموعة orders.
  */
 export const subscribeCourierOrders = (
   courierId: string,
   callback: (orders: Order[]) => void,
+  boardCallback?: (board: OrderBoardEntry[]) => void,
 ): Unsubscribe => {
-  // ✅ حدان لكل استعلام — لوحة المندوب لا تحتاج تاريخاً غير محدود،
-  //    واستعلام Ready كان يراكم الطلبات العالقة إلى ما لا نهاية
   const q1 = query(
     collection(db, "orders"),
     where("courierId", "==", courierId),
@@ -124,79 +129,70 @@ export const subscribeCourierOrders = (
   );
 
   const q2 = query(
-    collection(db, "orders"),
+    collection(db, "orderBoard"),
     where("status", "==", "Ready"),
+    where("available", "==", true),
     orderBy("createdAt", "desc"),
     limit(50),
   );
 
-  // ✅ دعوات الأولوية: بدونه لا تصل دعوة سائق مفضل أبداً لطلبات لم تصر
-  //    Ready بعد — فتنقضي مهلة الـ 5 دقائق بصمت والطلب يتحرر للمندوبين
-  //    الآخرين دون علم السائق المدعو (الفهرس preferredCourierId موجود)
   const q3 = query(
-    collection(db, "orders"),
+    collection(db, "orderBoard"),
     where("preferredCourierId", "==", courierId),
     orderBy("createdAt", "desc"),
     limit(10),
   );
 
-  let orders1: Order[] = [];
-  let orders2: Order[] = [];
-  let orders3: Order[] = [];
+  let board2: OrderBoardEntry[] = [];
+  let board3: OrderBoardEntry[] = [];
 
-  const emit = () => {
-    const combined = [...orders1, ...orders2, ...orders3];
-    const unique = Array.from(new Map(combined.map((o) => [o.id, o])).values());
+  const mapBoard = (docSnap: any): OrderBoardEntry => {
+    const data = docSnap.data();
+    return {
+      id: docSnap.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt || 0,
+      readyAt: data.readyAt?.toMillis?.() || data.readyAt || null,
+      updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt || 0,
+    } as OrderBoardEntry;
+  };
+
+  const emitBoard = () => {
+    if (!boardCallback) return;
+    const unique = Array.from(
+      new Map([...board2, ...board3].map((b) => [b.id, b])).values(),
+    );
     unique.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    callback(unique);
+    boardCallback(unique);
   };
 
   const unsub1 = onSnapshot(q1, (snapshot) => {
-    orders1 = snapshot.docs.map((doc) => {
-      const data = doc.data();
+    callback(snapshot.docs.map((docSnap) => {
+      const data = docSnap.data();
       return {
-        id: doc.id,
+        id: docSnap.id,
         ...data,
         createdAt: data.createdAt?.toMillis?.() || data.createdAt,
         updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
       } as Order;
-    });
-    emit();
+    }));
   }, (error) => {
-    // ✅ كان الاستعلامان بلا معالج أخطاء — فشل الصلاحيات يبتلع بصمت
     console.error("Courier orders (assigned) subscription error:", error);
+    callback([]);
   });
 
   const unsub2 = onSnapshot(q2, (snapshot) => {
-    orders2 = snapshot.docs
-      .map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      })
-      .filter((o) => !o.courierId);
-    emit();
+    board2 = snapshot.docs.map(mapBoard);
+    emitBoard();
   }, (error) => {
-    console.error("Courier orders (ready) subscription error:", error);
+    console.error("Courier order board (available) subscription error:", error);
   });
 
   const unsub3 = onSnapshot(q3, (snapshot) => {
-    orders3 = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-        updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-      } as Order;
-    });
-    emit();
+    board3 = snapshot.docs.map(mapBoard);
+    emitBoard();
   }, (error) => {
-    console.error("Courier invites subscription error:", error);
+    console.error("Courier order board (invites) subscription error:", error);
   });
 
   return () => {
@@ -205,7 +201,6 @@ export const subscribeCourierOrders = (
     unsub3();
   };
 };
-
 
 export const subscribeAllOrders = (
   callback: (orders: Order[]) => void,
@@ -639,4 +634,41 @@ export const updateBanner = async (
 export const deleteBannerDoc = async (bannerId: string) => {
   const { deleteDoc } = await import("firebase/firestore");
   await deleteDoc(doc(db, "banners", bannerId));
+};
+
+
+/** ✅ دفتر الحركات المالي — للأدمن فقط (القواعد تمنع غيره) */
+export const fetchLedger = async (max = 500): Promise<any[]> => {
+  const snap = await getDocs(
+    query(collection(db, "ledger"), orderBy("createdAt", "desc"), limit(max)),
+  );
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    };
+  });
+};
+
+/** ✅ سجل التسويات — للأدمن فقط */
+export const fetchSettlements = async (max = 200): Promise<Settlement[]> => {
+  const snap = await getDocs(
+    query(collection(db, "settlements"), orderBy("createdAt", "desc"), limit(max)),
+  );
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    } as Settlement;
+  });
+};
+
+/** ✅ محافظ المطاعم (مستحقات) — للأدمن فقط */
+export const fetchRestaurantWallets = async (): Promise<any[]> => {
+  const snap = await getDocs(collection(db, "restaurantWallets"));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 };

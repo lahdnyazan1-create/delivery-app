@@ -13,6 +13,7 @@ import {
   Bell,
   MailCheck,
   UserX,
+  MessageCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useAppStore } from "@/store/useAppStore";
@@ -20,6 +21,7 @@ import { enablePushNotifications } from "@/lib/push";
 import { deleteMyAccount, resendVerificationEmail } from "@/lib/account";
 import { auth } from "@/lib/firebase";
 import { useToastStore } from "@/store/useToastStore";
+import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -242,6 +244,18 @@ export default function ProfilePage() {
           </button>
           {pushMsg && <p className="text-xs text-accent">{pushMsg}</p>}
         </div>
+      )}
+
+      {isAuthenticated && whatsappUrl(SUPPORT_WHATSAPP, "مرحباً، أحتاج مساعدة في تطبيق دُغْري") && (
+        <a
+          href={whatsappUrl(SUPPORT_WHATSAPP, "مرحباً، أحتاج مساعدة في تطبيق دُغْري")!}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="glass no-select mb-5 flex items-center justify-center gap-2 rounded-2xl border border-emerald-600/30 py-3 text-sm font-bold text-emerald-500"
+          dir="rtl"
+        >
+          <MessageCircle className="size-4" /> التواصل مع الدعم عبر واتساب
+        </a>
       )}
 
       {isAuthenticated && user?.role === "customer" && (

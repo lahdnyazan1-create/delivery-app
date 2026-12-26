@@ -24,6 +24,7 @@ import {
   ChevronDown,
   ChevronUp,
   Wallet,
+  MessageCircle,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { RequireRole } from "@/components/auth/RequireRole";
@@ -33,6 +34,7 @@ import { getMyReferralCode, respondToCourierInvite } from "@/lib/orders";
 import { db } from "@/lib/firebase";
 import { doc, getDoc } from "firebase/firestore";
 import { formatPrice } from "@/constants/currency";
+import { orderWhatsAppMessage, whatsappUrl } from "@/lib/contact";
 import type { Order } from "@/types/database";
 
 function DriverDashboardContent() {
@@ -40,6 +42,7 @@ function DriverDashboardContent() {
   const showError = useToastStore((s) => s.error);
   const {
     orders,
+    availableOrders: boardEntries,
     updateOrderStatus,
     claimOrder,
     user,
@@ -59,7 +62,12 @@ function DriverDashboardContent() {
   const [myVehicle, setMyVehicle] = useState<string | null>(null);
 
   // ✅ المحفظة — الكاش الذي بحوزته والذي لم تُسوَّى بعد مع الإدارة
-  const [wallet, setWallet] = useState<{ totalCashInHand: number; cashOrdersSinceSettlement: number } | null>(null);
+  const [wallet, setWallet] = useState<{
+    totalCashInHand: number;
+    cashDueToAdmin: number;
+    totalEarnings: number;
+    cashOrdersSinceSettlement: number;
+  } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -74,6 +82,9 @@ function DriverDashboardContent() {
         if (!cancelled && snap.exists()) {
           setWallet({
             totalCashInHand: snap.data()?.totalCashInHand || 0,
+            cashDueToAdmin:
+              snap.data()?.cashDueToAdmin ?? snap.data()?.totalCashInHand ?? 0,
+            totalEarnings: snap.data()?.totalEarnings || 0,
             cashOrdersSinceSettlement: snap.data()?.cashOrdersSinceSettlement || 0,
           });
         }
@@ -89,39 +100,15 @@ function DriverDashboardContent() {
 
   const pendingInvites = useMemo(
     () =>
-      orders.filter(
-        (o) => o.preferredCourierId === user?.uid && o.courierInviteStatus === "pending",
+      boardEntries.filter(
+        (b) => b.preferredCourierId === user?.uid && b.available === false,
       ),
-    [orders, user],
+    [boardEntries, user],
   );
 
-  // ✅ عداد تنازلي حي لمهلة القبول (5 دقائق) — تكّ كل ثانية فقط أثناء
-  //    وجود دعوات معلقة، ويُحوّل Timestamp/رقم الملي ثانية إلى نص متبقي
-  const [nowTs, setNowTs] = useState(() => Date.now());
-  useEffect(() => {
-    if (pendingInvites.length === 0) return;
-    setNowTs(Date.now());
-    const timer = setInterval(() => setNowTs(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [pendingInvites.length]);
+  // ✅ بطاقة الدعوة لا تحتوي مهلة محلية: الخادم يحرّر الدعوة تلقائياً
+  //    بعد 5 دقائق ويحدّث orderBoard، فتختفي البطاقة فوراً.
 
-  const inviteRemainingMs = (invite: Order): number => {
-    const exp = invite.courierInviteExpiresAt;
-    const expiresMs =
-      exp && typeof exp === "object" && typeof exp.toMillis === "function"
-        ? exp.toMillis()
-        : typeof exp === "number"
-          ? exp
-          : 0;
-    return Math.max(0, expiresMs - nowTs);
-  };
-
-  const formatRemaining = (ms: number): string => {
-    const totalSec = Math.ceil(ms / 1000);
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return `${m}:${String(s).padStart(2, "0")}`;
-  };
 
   const handleInviteResponse = async (orderId: string, accept: boolean) => {
     setRespondingTo(orderId);
@@ -147,11 +134,10 @@ function DriverDashboardContent() {
     [orders, user],
   );
 
-  // ✅ الطلبات المتاحة للاستلام هي فقط تلك بحالة "Ready" بدون مندوب —
-  // (Pending/Preparing لم تعد متاحة للاستلام أصلاً لأن السيرفر يرفضها الآن)
+  // ✅ الطلبات المتاحة تأتي من orderBoard المُجرَّد فقط (لا بيانات زبون)
   const availableOrders = useMemo(
-    () => orders.filter((o) => !o.courierId && o.status === "Ready"),
-    [orders],
+    () => boardEntries.filter((b) => b.status === "Ready" && b.available),
+    [boardEntries],
   );
 
   // ✅ تجميع الطلبيات (v1): أثناء رحلة نشطة نقترح طلبات "Ready" من نفس
@@ -229,6 +215,9 @@ function DriverDashboardContent() {
             if (snap.exists()) {
               setWallet({
                 totalCashInHand: snap.data()?.totalCashInHand || 0,
+                cashDueToAdmin:
+                  snap.data()?.cashDueToAdmin ?? snap.data()?.totalCashInHand ?? 0,
+                totalEarnings: snap.data()?.totalEarnings || 0,
                 cashOrdersSinceSettlement: snap.data()?.cashOrdersSinceSettlement || 0,
               });
             }
@@ -245,7 +234,6 @@ function DriverDashboardContent() {
     router.push("/");
   };
 
-  const visibleOrders = tab === "my-orders" ? myOrders : availableOrders;
   return (
     <AppShell hideNav hideHeader>
       {/* الهيدر */}
@@ -277,26 +265,17 @@ function DriverDashboardContent() {
       {pendingInvites.length > 0 && (
         <div className="mb-5 space-y-3">
           {pendingInvites.map((invite) => {
-            const remainingMs = inviteRemainingMs(invite);
             return (
             <div key={invite.id} className="glass rounded-2xl border border-primary/40 p-4" role="alert">
               <div className="flex items-start justify-between gap-3">
                 <p className="text-sm font-extrabold text-primary">🔔 دعوة أولوية من زبونك!</p>
-                {/* ✅ الوقت المتبقي للقبول قبل تحرير الطلب لجميع المندوبين */}
-                <span
-                  dir="ltr"
-                  className={`shrink-0 rounded-lg px-2 py-1 font-mono text-sm font-extrabold ${
-                    remainingMs > 0
-                      ? "bg-primary/10 text-primary"
-                      : "bg-danger/10 text-danger"
-                  }`}
-                >
-                  {remainingMs > 0 ? `⏳ ${formatRemaining(remainingMs)}` : "⌛ يُحرَّر الآن…"}
+                <span className="shrink-0 rounded-lg bg-primary/10 px-2 py-1 text-xs font-bold text-primary">
+                  ⏳ 5 دقائق
                 </span>
               </div>
               <p className="mt-1 text-xs text-foreground-muted">
-                طلب #{invite.id?.slice(0, 6)} من {invite.customerName} — اقبله قبل انتهاء المهلة
-                وإلا سيتحرر الطلب لجميع المندوبين.
+                طلب #{invite.id?.slice(0, 6)} من {invite.restaurantName} — اقبله قبل انتهاء
+                المهلة وإلا سيتحرر الطلب لجميع المندوبين.
               </p>
               <div className="mt-3 flex gap-2">
                 <button
@@ -358,7 +337,9 @@ function DriverDashboardContent() {
               <div key={o.id} className="flex items-center justify-between gap-3 rounded-xl bg-secondary p-3">
                 <div className="min-w-0">
                   <p className="truncate text-xs font-bold">{o.restaurantName} · طلب #{o.id?.slice(0, 6)}</p>
-                  <p className="text-[11px] text-foreground-muted">{o.customerName} — {o.deliveryAddressDetails?.slice(0, 40)}</p>
+                  <p className="text-[11px] text-foreground-muted">
+                    {o.zoneName || "منطقة التوصيل"} · {o.itemCount} صنف · يظهر عنوان الزبون بعد الاستلام
+                  </p>
                 </div>
                 <button
                   type="button"
@@ -417,9 +398,12 @@ function DriverDashboardContent() {
           <div className="glass rounded-2xl border border-amber-500/30 p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-bold text-foreground-muted">الكاش بحوزتك (لم تُسوَّى بعد)</p>
+                <p className="text-xs font-bold text-foreground-muted">المطلوب تسليمه للإدارة</p>
                 <p className="mt-1 text-2xl font-extrabold text-amber-400">
-                  {formatPrice(wallet?.totalCashInHand ?? totalDeliveredCash)}
+                  {formatPrice(wallet?.cashDueToAdmin ?? totalDeliveredCash)}
+                </p>
+                <p className="mt-1 text-[11px] text-foreground-muted">
+                  أرباحك من التوصيل: {formatPrice(wallet?.totalEarnings ?? 0)}
                 </p>
               </div>
               <Wallet className="size-8 text-amber-400/50" aria-hidden />
@@ -468,10 +452,54 @@ function DriverDashboardContent() {
         </section>
       )}
 
-      {/* قائمة الطلبات — تُعرض في تبويبي طلباتي/المتاحة فقط */}
-      {tab !== "earnings" && (
+      {/* ✅ الطلبات المتاحة — بطاقات مُجرَّدة بلا اسم/هاتف/عنوان الزبون */}
+      {tab === "available" && (
+        <section className="space-y-3 pb-8">
+          {availableOrders.length === 0 ? (
+            <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
+              <CheckCircle2 className="mx-auto mb-2 size-10 opacity-30" />
+              <p className="text-sm font-bold">لا يوجد طلبات متاحة الآن</p>
+            </div>
+          ) : (
+            availableOrders.map((order) => (
+              <div key={order.id} className="glass space-y-3 rounded-2xl p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="rounded-md bg-primary/15 px-2 py-0.5 font-mono text-xs font-bold text-primary">
+                      #{order.id.slice(-6)}
+                    </span>
+                    <h3 className="mt-1 text-base font-bold">{order.restaurantName}</h3>
+                    <p className="mt-1 text-xs text-foreground-muted">
+                      {order.zoneName || "منطقة التوصيل"} · {order.itemCount} صنف
+                    </p>
+                  </div>
+                  <div className="text-left">
+                    <p className="text-sm font-extrabold text-primary">{formatPrice(order.total)}</p>
+                    <p className="text-[11px] text-foreground-muted">≈ {order.etaMinutes || 25} د</p>
+                  </div>
+                </div>
+                <p className="rounded-lg bg-secondary px-3 py-2 text-[11px] text-foreground-muted">
+                  🔒 بيانات الزبون والعنوان تظهر بعد استلام الطلب فقط.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleClaim(order.id)}
+                  disabled={claiming === order.id}
+                  className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
+                >
+                  <PackageCheck className="size-4" />
+                  {claiming === order.id ? "جارِ الاستلام..." : "استلام الطلب"}
+                </button>
+              </div>
+            ))
+          )}
+        </section>
+      )}
+
+      {/* قائمة طلباتي المسندة — بيانات كاملة بعد الإسناد فقط */}
+      {tab === "my-orders" && (
       <section className="space-y-3 pb-8">
-        {visibleOrders.length === 0 ? (
+        {myOrders.length === 0 ? (
           <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
             <CheckCircle2 className="mx-auto size-10 mb-2 opacity-30" />
             <p className="text-sm font-bold">
@@ -481,8 +509,16 @@ function DriverDashboardContent() {
             </p>
           </div>
         ) : (
-          visibleOrders.map((order) => {
+          myOrders.map((order) => {
             const isExpanded = expandedOrderId === order.id;
+            const customerWhatsApp = whatsappUrl(
+              order.customerPhone,
+              orderWhatsAppMessage({
+                orderId: order.id,
+                restaurantName: order.restaurantName,
+                side: "courier",
+              }),
+            );
             return (
               <div key={order.id} className="glass rounded-2xl p-4 space-y-3">
                 <div className="flex justify-between items-start">
@@ -504,6 +540,17 @@ function DriverDashboardContent() {
                         className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-accent/20 text-accent text-xs font-bold"
                       >
                         <Phone className="size-3.5" /> اتصال
+                      </a>
+                    )}
+                    {customerWhatsApp && (
+                      <a
+                        href={customerWhatsApp}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="يفتح واتساب برسالة جاهزة — أنت تضغط إرسال"
+                        className="flex items-center gap-1.5 rounded-xl bg-emerald-600/20 px-3 py-1.5 text-xs font-bold text-emerald-500"
+                      >
+                        <MessageCircle className="size-3.5" /> واتساب
                       </a>
                     )}
                   </div>
@@ -586,21 +633,19 @@ function DriverDashboardContent() {
                   </div>
                 )}
 
-                {tab === "available" ? (
-                  <button
-                    type="button"
-                    onClick={() => handleClaim(order.id)}
-                    disabled={claiming === order.id}
-                    className="no-select touch-target w-full flex items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
-                  >
-                    <PackageCheck className="size-4" />
-                    {claiming === order.id
-                      ? "جارِ الاستلام..."
-                      : "استلام الطلب"}
-                  </button>
-                ) : (
+                {(
                   <div className="border-t border-glass-border pt-3">
-                    {order.status === "OutForDelivery" ? (
+                    {order.status === "Ready" ? (
+                      <button
+                        type="button"
+                        onClick={() => handleClaim(order.id)}
+                        disabled={claiming === order.id}
+                        className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        <PackageCheck className="size-4" />
+                        {claiming === order.id ? "جارِ الاستلام..." : "استلمت الطلب من المطعم"}
+                      </button>
+                    ) : order.status === "OutForDelivery" ? (
                       <button
                         type="button"
                         onClick={() => handleMarkDelivered(order.id)}

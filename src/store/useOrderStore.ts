@@ -7,7 +7,14 @@
 // ============================================================================
 
 import { create } from "zustand";
-import { Order, OrderStatus, ActiveOrder, CartItem, PaymentMethod } from "@/types/database";
+import {
+  Order,
+  OrderStatus,
+  ActiveOrder,
+  CartItem,
+  PaymentMethod,
+  OrderBoardEntry,
+} from "@/types/database";
 import {
   placeOrder as placeOrderApi,
   updateOrderStatus as updateOrderStatusApi,
@@ -19,6 +26,8 @@ import type { Unsubscribe } from "firebase/firestore";
 
 interface OrderState {
   orders: Order[];
+  /** ✅ بطاقات الطلبات المتاحة/الدعوات — بلا بيانات شخصية */
+  availableOrders: OrderBoardEntry[];
   activeOrder: ActiveOrder | null;
   _orderUnsub: Unsubscribe | null;
 
@@ -52,11 +61,13 @@ interface OrderState {
 
 export const useOrderStore = create<OrderState>((set, get) => ({
   orders: [],
+  availableOrders: [],
   activeOrder: null,
   _orderUnsub: null,
 
   subscribeToOrders: (userId, role) => {
     get().unsubscribeFromOrders();
+    set({ availableOrders: [] });
 
     let unsub: Unsubscribe;
 
@@ -70,14 +81,18 @@ export const useOrderStore = create<OrderState>((set, get) => ({
         }
       });
     } else if (role === "courier") {
-      unsub = subscribeCourierOrders(userId, (orders) => {
-        set({ orders });
-        const { activeOrder } = get();
-        if (activeOrder) {
-          const updated = orders.find((o) => o.id === activeOrder.id);
-          if (updated) set({ activeOrder: updated });
-        }
-      });
+      unsub = subscribeCourierOrders(
+        userId,
+        (orders) => {
+          set({ orders });
+          const { activeOrder } = get();
+          if (activeOrder) {
+            const updated = orders.find((o) => o.id === activeOrder.id);
+            if (updated) set({ activeOrder: updated });
+          }
+        },
+        (availableOrders) => set({ availableOrders }),
+      );
     } else {
       unsub = subscribeOrders(userId, (orders) => {
         set({ orders });

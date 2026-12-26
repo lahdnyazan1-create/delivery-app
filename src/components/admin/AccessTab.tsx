@@ -39,6 +39,9 @@ export function AccessTab() {
   const [settlingDriverId, setSettlingDriverId] = useState<string | null>(
     null,
   );
+  // ✅ مبلغ الاستلام الفعلي لكل مندوب — لا نصفر المحفظة دون إدخاله
+  const [settleAmounts, setSettleAmounts] = useState<Record<string, string>>({});
+  const [settleNotes, setSettleNotes] = useState<Record<string, string>>({});
 
   const loadWallets = async () => {
     setWalletsLoading(true);
@@ -59,11 +62,45 @@ export function AccessTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSettle = async (driverId: string) => {
+  const handleSettle = async (driverId: string, expected: number) => {
+    const raw = settleAmounts[driverId];
+    const amount = raw === undefined || raw === "" ? expected : Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) {
+      useToastStore.getState().error("أدخل مبلغاً صحيحاً");
+      return;
+    }
+    const ok = await useToastStore.getState().confirm({
+      title: "تأكيد استلام الكاش؟",
+      message: `المطلوب ${formatPrice(expected)} — المستلم ${formatPrice(amount)}. ${
+        amount < expected
+          ? `سيُرحَّل عجز ${formatPrice(expected - amount)} على المندوب.`
+          : amount > expected
+            ? `سيُسجَّل رصيد دائن ${formatPrice(amount - expected)}.`
+            : "المبلغ مطابق."
+      }`,
+      confirmText: "تأكيد التسوية",
+      danger: amount < expected,
+    });
+    if (!ok) return;
     setSettlingDriverId(driverId);
     try {
-      const result = await settleDriverCash(driverId);
-      if (!result.ok) useToastStore.getState().error(result.message || "فشلت التسوية");
+      const result = await settleDriverCash(
+        driverId,
+        amount,
+        settleNotes[driverId] || "",
+      );
+      if (!result.ok) {
+        useToastStore.getState().error(result.message || "فشلت التسوية");
+      } else {
+        useToastStore.getState().success(
+          `تمت التسوية — المطلوب ${formatPrice(result.result?.amountExpected || 0)}`,
+        );
+        setSettleAmounts((prev) => {
+          const next = { ...prev };
+          delete next[driverId];
+          return next;
+        });
+      }
       await loadWallets();
     } finally {
       setSettlingDriverId(null);
@@ -325,11 +362,19 @@ export function AccessTab() {
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {wallets
-              .filter((w) => w.totalCashInHand > 0)
+              .filter(
+                (w) =>
+                  (w.cashDueToAdmin ?? w.totalCashInHand) > 0 ||
+                  (w.totalShortage ?? 0) > 0,
+              )
               .map((wallet) => {
                 const driver = drivers.find(
                   (d) => d.id === wallet.driverId,
                 );
+                const expected =
+                  wallet.cashDueToAdmin ?? wallet.totalCashInHand ?? 0;
+                const amountValue =
+                  settleAmounts[wallet.driverId] ?? String(expected);
                 return (
                   <div
                     key={wallet.driverId}
@@ -338,16 +383,52 @@ export function AccessTab() {
                     <p className="text-sm font-bold">
                       {driver?.name || wallet.driverId}
                     </p>
-                    <p className="mt-1 text-xl font-extrabold text-primary">
-                      {formatPrice(wallet.totalCashInHand)}
-                    </p>
+                    <div className="mt-1 flex items-baseline justify-between gap-2">
+                      <p className="text-xl font-extrabold text-primary">
+                        {formatPrice(expected)}
+                      </p>
+                      <p className="text-[10px] text-foreground-muted">
+                        أرباحه: {formatPrice(wallet.totalEarnings || 0)}
+                      </p>
+                    </div>
                     <p className="text-[11px] text-foreground-muted">
                       {wallet.cashOrdersSinceSettlement} طلب منذ آخر تسوية
+                      {(wallet.totalShortage ?? 0) > 0
+                        ? ` · إجمالي العجز المرحّل ${formatPrice(wallet.totalShortage || 0)}`
+                        : ""}
                     </p>
+                    <label className="mt-2 block text-[10px] font-bold text-foreground-muted">
+                      المبلغ المستلم نقداً
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={amountValue}
+                      onChange={(e) =>
+                        setSettleAmounts((prev) => ({
+                          ...prev,
+                          [wallet.driverId]: e.target.value,
+                        }))
+                      }
+                      className={`${inputClass} mt-1 py-1.5 text-sm`}
+                    />
+                    <input
+                      type="text"
+                      value={settleNotes[wallet.driverId] || ""}
+                      onChange={(e) =>
+                        setSettleNotes((prev) => ({
+                          ...prev,
+                          [wallet.driverId]: e.target.value,
+                        }))
+                      }
+                      className={`${inputClass} mt-1 py-1.5 text-xs`}
+                      placeholder="ملاحظة التسوية (اختياري)"
+                    />
                     <button
                       type="button"
                       disabled={settlingDriverId === wallet.driverId}
-                      onClick={() => handleSettle(wallet.driverId)}
+                      onClick={() => handleSettle(wallet.driverId, expected)}
                       className="mt-2 w-full rounded-lg bg-primary py-1.5 text-xs font-bold text-white disabled:opacity-50"
                     >
                       {settlingDriverId === wallet.driverId

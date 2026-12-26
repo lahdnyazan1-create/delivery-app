@@ -73,6 +73,7 @@ export const useAppStore = () => {
 
   // ---------------- Orders ----------------
   const orders = useOrderStore((s) => s.orders);
+  const availableOrders = useOrderStore((s) => s.availableOrders);
   const activeOrder = useOrderStore((s) => s.activeOrder);
   const subscribeToOrders = useOrderStore((s) => s.subscribeToOrders);
   const unsubscribeFromOrders = useOrderStore((s) => s.unsubscribeFromOrders);
@@ -132,6 +133,7 @@ export const useAppStore = () => {
 
     // Orders Module
     orders,
+    availableOrders,
     activeOrder,
     subscribeToOrders,
     unsubscribeFromOrders,

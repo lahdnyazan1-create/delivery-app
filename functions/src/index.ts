@@ -55,6 +55,81 @@ interface PlaceOrderInput {
 
 // ✅ حد أقصى للكمية لمنع الطلبات غير المنطقية
 const MAX_QUANTITY_PER_ITEM = 50;
+const MAX_ITEMS_PER_ORDER = 50;
+const MAX_TEXT = 500;
+
+const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
+const clampPercent = (n: unknown) => Math.min(100, Math.max(0, Number(n) || 0));
+
+/**
+ * ✅ لوحة الطلبات العامة للمناديب: مستند مُجرَّد من كل بيانات الزبون
+ *    (الاسم/الهاتف/العنوان/الملاحظات/الإحداثيات). المندوب يرى منها
+ *    مطعماً ومنطقة وقيمة فقط حتى يستلم الطلب، ثم تُحذف عند الإسناد.
+ *    الحقول هنا هي مصدر الحقيقة لما تعرضه لوحة المندوب.
+ */
+function orderBoardPayload(
+  orderId: string,
+  order: Record<string, any>,
+  status: string,
+  available: boolean,
+  preferredCourierId: string | null,
+  now: Timestamp,
+) {
+  return {
+    orderId,
+    restaurantId: order.restaurantId || null,
+    restaurantName: order.restaurantName || "مطعم",
+    zoneId: order.zoneId || null,
+    zoneName: order.zoneName || null,
+    itemCount: Array.isArray(order.items)
+      ? order.items.reduce((sum: number, i: any) => sum + (Number(i.quantity) || 0), 0)
+      : 0,
+    subtotal: round2(Number(order.subtotal) || 0),
+    deliveryFee: round2(Number(order.deliveryFee) || 0),
+    total: round2(Number(order.total) || 0),
+    etaMinutes: Number(order.etaMinutes) || 25,
+    status,
+    available,
+    preferredCourierId: preferredCourierId || null,
+    createdAt: order.createdAt || now,
+    readyAt: status === "Ready" ? order.readyAt || now : order.readyAt || null,
+    updatedAt: now,
+  };
+}
+
+/**
+ * ✅ إشعار مكتوب في قاعدة البيانات + Push، بمعرّف ثابت لكل حدث
+ *    (orderId_status) حتى لا يتكرر عند إعادة تنفيذ الدالة.
+ */
+async function notifyOnce(
+  notificationId: string,
+  userId: string,
+  title: string,
+  body: string,
+  type: string,
+  orderId: string,
+  push?: { title: string; body: string; data?: Record<string, string> },
+) {
+  try {
+    const ref = db.doc(`notifications/${notificationId}`);
+    const snap = await ref.get();
+    if (!snap.exists) {
+      await ref.set({
+        userId,
+        title,
+        body,
+        type,
+        orderId,
+        createdAt: Timestamp.now(),
+        read: false,
+      });
+      if (push) await sendPushToUser(userId, push.title, push.body, push.data);
+    }
+  } catch (e) {
+    // الإشعار ليس جزءاً من المعاملة المالية — فشله لا يلغي العملية
+    console.warn(`[notify] فشل إشعار ${notificationId}:`, e);
+  }
+}
 
 // ✅ حدّ معدّل بسيط في الذاكرة لكل مستخدم/عملية — طبقة دفاع أولى ضد
 //    السبام وإغراق الدوال (لا تغني عن App Check، لكنها لا تحتاج إعداداً).
@@ -99,7 +174,27 @@ export const placeOrder = onCall<PlaceOrderInput>(
     assertRateLimit(uid, "placeOrder", 8, 60_000);
 
     const { restaurantId, items, promoCode, idempotencyKey, zoneId, deliveryAddressDetails, orderNotes, referralCode } = request.data || {};
-    if (!restaurantId || !Array.isArray(items) || items.length === 0 || !zoneId) throw new HttpsError("invalid-argument", "بيانات الطلب غير مكتملة");
+    if (typeof restaurantId !== "string" || !restaurantId
+        || typeof zoneId !== "string" || !zoneId
+        || !Array.isArray(items) || items.length === 0) {
+      throw new HttpsError("invalid-argument", "بيانات الطلب غير مكتملة");
+    }
+    if (items.length > MAX_ITEMS_PER_ORDER) {
+      throw new HttpsError("invalid-argument", `الحد الأقصى ${MAX_ITEMS_PER_ORDER} بنداً في الطلب`);
+    }
+    if (typeof deliveryAddressDetails !== "string"
+        || deliveryAddressDetails.trim().length < 3
+        || deliveryAddressDetails.length > MAX_TEXT) {
+      throw new HttpsError("invalid-argument", "تفاصيل العنوان مطلوبة (3-500 حرف)");
+    }
+    if (idempotencyKey !== undefined && idempotencyKey !== null
+        && (typeof idempotencyKey !== "string" || idempotencyKey.length > 128)) {
+      throw new HttpsError("invalid-argument", "مفتاح الطلب غير صالح");
+    }
+    if (promoCode !== undefined && promoCode !== null
+        && (typeof promoCode !== "string" || promoCode.length > 40)) {
+      throw new HttpsError("invalid-argument", "كود الخصم غير صالح");
+    }
 
     // ✅ التحقق من صحة إحداثيات GPS
     const { customerLat, customerLng } = request.data;
@@ -266,6 +361,9 @@ export const placeOrder = onCall<PlaceOrderInput>(
         id: orderRef.id,
         restaurantId, restaurantName: restaurant.name, items: orderItems, subtotal, discount, deliveryFee, total,
         promoCode: validatedPromoCode, status: "Pending", createdAt: now, updatedAt: now,
+        zoneName: zone.name || null,
+        paymentStatus: "unpaid", // ✅ لا يصبح مدفوعاً إلا بتحصيل فعلي عند التسليم
+        statusHistory: [{ status: "Pending", at: now, by: uid, role: "customer" }],
         // ✅ التسجيل الجديد بالبريد: الهاتف يُدخل يدوياً وقد يغيب أو يتأخر
         //    على الحسابات القديمة — الاسم يسقط للبريد ثم للهاتف كخيار أخير
         customerName: userData.displayName || userData.email || userData.phone || "زبون",
@@ -282,6 +380,13 @@ export const placeOrder = onCall<PlaceOrderInput>(
       };
 
       t.set(orderRef, newOrder);
+      // ✅ لوحة عامة مُجرَّدة للطلب المخصص لمندوب مفضل (قبل أن يصبح Ready)
+      if (preferredCourierId) {
+        t.set(
+          db.doc(`orderBoard/${orderRef.id}`),
+          orderBoardPayload(orderRef.id, newOrder, "Pending", false, preferredCourierId, now),
+        );
+      }
       // ✅ expireAt لسياسة TTL في Firestore
       if (idempotencyKey) {
         t.set(db.doc(`idempotencyKeys/${idempotencyKey}`), {
@@ -360,49 +465,76 @@ const validTransitions: Record<string, string[]> = {
   "Cancelled": []
 };
 
-// ✅ دالة مساعدة لتحديث محفظة السائق عند التسليم.
-//    كانت تقرأ المحفظة بـ t.get بعد t.update على الطلب داخل نفس الـ
-//    transaction — وهذا يخالف قاعدة Firestore "كل القراءات قبل الكتابة"
-//    فيفشل تأكيد التسليم (خصوصاً طلبات CASH). الحل: كتابة دمجية
-//    (merge) مع FieldValue.increment لا تحتاج قراءة مسبقة.
-function updateDriverWallet(driverId: string, orderTotal: number, t: any) {
-  const walletRef = db.doc(`driverWallets/${driverId}`);
+// ✅ تسجيل مستحقات المندوب والمطعم والمنصة في نفس معاملة التسليم.
+//    لا قراءة بعد كتابة: كل القيم محسوبة مسبقاً، والكتابة merge/increment.
+function applyDeliveryFinancials(
+  driverId: string,
+  restaurantId: string,
+  collectedAmount: number,
+  courierEarning: number,
+  cashDueToAdmin: number,
+  restaurantPayable: number,
+  t: any,
+  now: Timestamp,
+) {
   t.set(
-    walletRef,
+    db.doc(`driverWallets/${driverId}`),
     {
       driverId,
-      totalCashInHand: FieldValue.increment(orderTotal),
+      totalCashInHand: FieldValue.increment(collectedAmount),
+      cashDueToAdmin: FieldValue.increment(cashDueToAdmin),
+      totalEarnings: FieldValue.increment(courierEarning),
       cashOrdersSinceSettlement: FieldValue.increment(1),
-      updatedAt: Timestamp.now()
+      updatedAt: now,
     },
-    { merge: true }
+    { merge: true },
+  );
+
+  t.set(
+    db.doc(`restaurantWallets/${restaurantId}`),
+    {
+      restaurantId,
+      pendingBalance: FieldValue.increment(round2(Math.max(0, restaurantPayable))),
+      lifetimeEarned: FieldValue.increment(round2(Math.max(0, restaurantPayable))),
+      updatedAt: now,
+    },
+    { merge: true },
   );
 }
 
 export const updateOrderStatus = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
     assertRateLimit(uid, "updateOrderStatus", 60, 60_000);
 
-    const { orderId, newStatus, targetDriverId } = request.data;
-    if (!orderId || !newStatus) throw new HttpsError("invalid-argument", "بيانات غير مكتملة");
+    const { orderId, newStatus, targetDriverId, reason, collectedAmount, note } =
+      request.data || {};
+    if (typeof orderId !== "string" || !orderId || typeof newStatus !== "string") {
+      throw new HttpsError("invalid-argument", "بيانات غير مكتملة");
+    }
+    if (!Object.prototype.hasOwnProperty.call(validTransitions, newStatus)) {
+      throw new HttpsError("invalid-argument", "حالة طلب غير معروفة");
+    }
+    const cancelReason =
+      typeof reason === "string" ? reason.trim().slice(0, 200) : null;
+    const deliveryNote = typeof note === "string" ? note.trim().slice(0, 200) : null;
 
-    // ✅ استخدام Transaction لمنع Race Condition
-    return await db.runTransaction(async (t) => {
+    const result = await db.runTransaction(async (t) => {
+      const now = Timestamp.now();
       const orderRef = db.doc(`orders/${orderId}`);
+      const boardRef = db.doc(`orderBoard/${orderId}`);
       const orderSnap = await t.get(orderRef);
-      
+
       if (!orderSnap.exists) throw new HttpsError("not-found", "الطلب غير موجود");
-      
+
       const orderData = orderSnap.data()!;
       const currentStatus = orderData.status;
       const userSnap = await t.get(db.doc(`users/${uid}`));
       const role = userSnap.data()?.role;
-      
-      // ✅ التحقق من صلاحية إلغاء الطلب:
-      //    الأدمن، الزبون صاحب الطلب، أو صاحب المطعم (رفض الطلب).
+
+      // ✅ صلاحية الإلغاء: الأدمن، الزبون صاحب الطلب، أو مالك المطعم.
       if (newStatus === "Cancelled") {
         let canCancel = role === "admin" || orderData.userId === uid;
         if (!canCancel && role === "vendor" && orderData.restaurantId) {
@@ -422,19 +554,42 @@ export const updateOrderStatus = onCall(
           );
         }
       }
-      
+
       const allowed = validTransitions[currentStatus] || [];
-      
       if (!allowed.includes(newStatus)) {
-        throw new HttpsError("failed-precondition", `لا يمكن تغيير الحالة من ${currentStatus} إلى ${newStatus}`);
+        throw new HttpsError(
+          "failed-precondition",
+          `لا يمكن تغيير الحالة من ${currentStatus} إلى ${newStatus}`,
+        );
       }
 
-      // ✅ ربط السائق بالطلب عند استلامه — المندوب يستلم بنفسه، أو الأدمن يُسند مندوباً
+      const historyEvent: Record<string, any> = {
+        status: newStatus,
+        at: now,
+        by: uid,
+        role: role || "unknown",
+      };
+      if (cancelReason) historyEvent.reason = cancelReason;
+      const baseUpdate: Record<string, any> = {
+        status: newStatus,
+        updatedAt: now,
+        statusHistory: FieldValue.arrayUnion(historyEvent),
+      };
+      if (newStatus === "Cancelled") {
+        baseUpdate.cancelReason = cancelReason || "بدون سبب مسجل";
+        baseUpdate.cancelledBy = uid;
+        baseUpdate.cancelledAt = now;
+      }
+
+      // ✅ استلام المندوب: منع التزامن والطلبين، ونسخ بيانات التواصل للطلب.
       if (newStatus === "OutForDelivery") {
         let courierId: string;
         let courierData: Record<string, any> | undefined;
 
         if (targetDriverId && role === "admin") {
+          if (typeof targetDriverId !== "string") {
+            throw new HttpsError("invalid-argument", "السائق المحدد غير صالح");
+          }
           const driverSnap = await t.get(db.doc(`users/${targetDriverId}`));
           if (!driverSnap.exists || driverSnap.data()?.role !== "courier") {
             throw new HttpsError("invalid-argument", "السائق المحدد غير صالح");
@@ -451,116 +606,271 @@ export const updateOrderStatus = onCall(
           throw new HttpsError("permission-denied", "فقط المندوبون يمكنهم استلام الطلبات");
         }
 
-        // ✅ منع السائق من حمل أكثر من توصيل في الوقت نفسه
+        // ✅ احترام دعوة الأولوية: لا يسرق مندوب آخر طلباً ما زالت دعوته
+        //    سارية. بعد انتهاء المهلة يصبح متاحاً حتى لو لم يعمل المجدول بعد.
+        const inviteExpiresMs =
+          orderData.courierInviteExpiresAt?.toMillis?.() || 0;
+        const inviteActive =
+          orderData.courierInviteStatus === "pending" &&
+          orderData.preferredCourierId &&
+          inviteExpiresMs > Date.now();
+        if (
+          inviteActive &&
+          orderData.preferredCourierId !== courierId &&
+          role !== "admin"
+        ) {
+          throw new HttpsError(
+            "failed-precondition",
+            "هذا الطلب محجوز لمندوب آخر ضمن مهلة الأولوية",
+          );
+        }
+
         const busySnap = await t.get(
           db.collection("orders")
             .where("courierId", "==", courierId)
             .where("status", "==", "OutForDelivery")
-            .limit(1)
+            .limit(1),
         );
         if (!busySnap.empty && busySnap.docs[0].id !== orderId) {
           throw new HttpsError("failed-precondition", "لديك توصيل جارٍ — أكمل الطلب الحالي أولاً");
         }
 
-        // ✅ نسخ اسم/هاتف المندوب إلى الطلب (يُغني عن قراءة ملفات المندوبين)
         t.update(orderRef, {
-          status: newStatus,
+          ...baseUpdate,
           courierId,
           courierName: courierData?.displayName || null,
           courierPhone: courierData?.phone || null,
-          updatedAt: Timestamp.now()
+          pickedUpAt: now,
         });
+        // ✅ حذف البطاقة العامة فور الإسناد — لم يعد للمناديب الاطلاع عليها
+        t.delete(boardRef);
 
-        await sendPushToUser(
-          orderData.userId,
-          'طلبك في الطريق! 🛵',
-          `المندوب استلم طلبك من ${orderData.restaurantName} وهو متوجه إليك الآن.`,
-          { url: '/order-tracking', tag: `status-${orderId}` },
-        );
-
-        return { ok: true };
+        return {
+          ok: true,
+          notify: {
+            userId: orderData.userId,
+            event: "OutForDelivery",
+            title: "طلبك في الطريق! 🛵",
+            body: `المندوب استلم طلبك من ${orderData.restaurantName} وهو متوجه إليك الآن.`,
+            type: "order_out_for_delivery",
+            pushData: { url: "/order-tracking", tag: `status-${orderId}` },
+          },
+        };
       }
 
-      // ✅ عند التسليم، تحديث محفظة السائق
+      // ✅ التسليم: إثبات + تحصيل + قيود مالية ذرية (لا ازدواج).
       if (newStatus === "Delivered") {
         const courierId = orderData.courierId;
         if (!courierId) {
           throw new HttpsError("failed-precondition", "لا يوجد سائق مرتبط بهذا الطلب");
         }
-        
-        // التحقق من أن السائق هو من ينفذ التسليم
-        if (orderData.courierId !== uid) {
-          if (role !== "admin") {
-            throw new HttpsError("permission-denied", "فقط السائق المسند أو الأدمن يمكنه تأكيد التسليم");
-          }
-        }
-        
-        // تحديث حالة الطلب
-        t.update(orderRef, { 
-          status: newStatus, 
-          deliveredAt: Timestamp.now(),
-          updatedAt: Timestamp.now() 
-        });
-        
-        // ✅ إشعار Push للزبون — تم التسليم
-        await sendPushToUser(
-          orderData.userId,
-          'تم توصيل طلبك ✅',
-          `استمتعت بالوجبة؟ نتمنى لك يوماً سعيداً من ${orderData.restaurantName}!`,
-          { url: '/orders', tag: `status-${orderId}` },
-        );
-        
-        // ✅ تحديث محفظة السائق (كتابة دمجية — لا قراءة بعد كتابة)
-        if (orderData.paymentMethod === "CASH") {
-          updateDriverWallet(courierId, orderData.total, t);
+        if (orderData.courierId !== uid && role !== "admin") {
+          throw new HttpsError(
+            "permission-denied",
+            "فقط السائق المسند أو الأدمن يمكنه تأكيد التسليم",
+          );
         }
 
-        // ✅ دفتر مالي لكل طلب مُسلَّم
-        t.set(db.doc(`ledger/${orderId}`), {
+        const orderTotal = round2(Number(orderData.total) || 0);
+        const collected =
+          collectedAmount === undefined || collectedAmount === null
+            ? orderTotal
+            : round2(Number(collectedAmount));
+        if (!Number.isFinite(collected) || collected < 0 || collected > 1_000_000) {
+          throw new HttpsError("invalid-argument", "المبلغ المحصل غير صالح");
+        }
+        // ✅ المندوب لا يقرر مبلغاً أقل من الإجمالي؛ الفروقات للأدمن فقط.
+        if (role !== "admin" && Math.abs(collected - orderTotal) > 0.009) {
+          throw new HttpsError(
+            "failed-precondition",
+            "المبلغ المحصل يجب أن يطابق إجمالي الطلب — راجع الإدارة لأي استثناء",
+          );
+        }
+
+        const restaurantSnap = await t.get(
+          db.doc(`restaurants/${orderData.restaurantId}`),
+        );
+        const financeSnap = await t.get(db.doc("platformSettings/finance"));
+        const restaurantData = restaurantSnap.data() || {};
+        const finance = financeSnap.data() || {};
+        const commissionPercent = clampPercent(
+          restaurantData.commissionPercent !== undefined
+            ? restaurantData.commissionPercent
+            : finance.defaultCommissionPercent,
+        );
+        const netFood = round2(
+          Math.max(0, (Number(orderData.subtotal) || 0) - (Number(orderData.discount) || 0)),
+        );
+        const platformCommission = round2((netFood * commissionPercent) / 100);
+        const restaurantPayable = round2(Math.max(0, netFood - platformCommission));
+        const deliveryFee = round2(Math.max(0, Number(orderData.deliveryFee) || 0));
+        // سياسة افتراضية واضحة: رسم التوصيل كامل مستحق للمندوب، والمنصة
+        // تعتمد على عمولة المطعم القابلة للضبط لكل مطعم من لوحة الإدارة.
+        const courierEarning = deliveryFee;
+        const cashDueToAdmin = round2(Math.max(0, collected - courierEarning));
+        const ledgerRef = db.doc(`ledger/${orderId}`);
+        const ledgerSnap = await t.get(ledgerRef);
+        if (ledgerSnap.exists) {
+          throw new HttpsError("already-exists", "تم تسجيل مالياً لهذا الطلب مسبقاً");
+        }
+
+        const financials = {
+          orderTotal,
+          customerPaid: collected,
+          restaurantPayable,
+          platformCommission,
+          commissionPercent,
+          deliveryFee,
+          courierEarning,
+          courierCashDueToAdmin: cashDueToAdmin,
+          cashVariance: round2(collected - orderTotal),
+        };
+
+        t.update(orderRef, {
+          ...baseUpdate,
+          deliveredAt: now,
+          paymentStatus: collected >= orderTotal ? "cash_collected" : "cash_short",
+          cashCollected: collected,
+          financials,
+          deliveryProof: {
+            confirmedBy: uid,
+            confirmedAt: now,
+            courierId,
+            collectedAmount: collected,
+            note: deliveryNote,
+          },
+        });
+        applyDeliveryFinancials(
+          courierId,
+          orderData.restaurantId,
+          collected,
+          courierEarning,
+          cashDueToAdmin,
+          restaurantPayable,
+          t,
+          now,
+        );
+        t.set(db.doc("platformWallet/main"), {
+          commissionRevenue: FieldValue.increment(platformCommission),
+          deliveryRevenue: 0,
+          ordersCount: FieldValue.increment(1),
+          updatedAt: now,
+        }, { merge: true });
+        t.set(ledgerRef, {
+          entryId: orderId,
+          type: "order_delivered",
           orderId,
           restaurantId: orderData.restaurantId,
-          restaurantName: orderData.restaurantName,
+          restaurantName: orderData.restaurantName || null,
           courierId,
-          subtotal: orderData.subtotal || 0,
-          discount: orderData.discount || 0,
-          deliveryFee: orderData.deliveryFee || 0,
-          total: orderData.total || 0,
+          subtotal: round2(Number(orderData.subtotal) || 0),
+          discount: round2(Number(orderData.discount) || 0),
+          deliveryFee,
+          orderTotal,
+          customerPaid: collected,
           paymentMethod: orderData.paymentMethod || "CASH",
-          type: "order_delivered",
-          createdAt: Timestamp.now(),
+          paymentStatus: "cash_collected",
+          platformCommission,
+          commissionPercent,
+          restaurantPayable,
+          courierEarning,
+          courierCashDueToAdmin: cashDueToAdmin,
+          cashVariance: round2(collected - orderTotal),
+          postedBy: uid,
+          createdAt: now,
         });
+        t.delete(boardRef);
 
-        return { ok: true };
+        return {
+          ok: true,
+          notify: {
+            userId: orderData.userId,
+            event: "Delivered",
+            title: "تم توصيل طلبك ✅",
+            body: `استمتعت بالوجبة؟ نتمنى لك يوماً سعيداً من ${orderData.restaurantName}!`,
+            type: "order_delivered",
+            pushData: { url: "/orders", tag: `status-${orderId}` },
+          },
+        };
       }
 
-      // ✅ حالات المطبخ (Accepted/Preparing/Ready): الأدمن أو مالك المطعم فقط.
-      //    Callable Functions تعمل بـ Admin SDK فتتجاوز firestore.rules —
-      //    لذا التحقق من الدور هنا إلزامي (سابقاً كان أي مستخدم يمرر الطلب لأي حالة).
+      // ✅ حالات المطبخ: الأدمن أو مالك المطعم فقط.
       if (newStatus === "Accepted" || newStatus === "Preparing" || newStatus === "Ready") {
         let authorized = role === "admin";
         if (!authorized && role === "vendor") {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
           authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
         }
-
         if (!authorized) {
           throw new HttpsError("permission-denied", "غير مصرح بتغيير حالة هذا الطلب");
         }
+
+        t.update(orderRef, baseUpdate);
+
+        if (newStatus === "Ready") {
+          const preferredPending =
+            orderData.courierInviteStatus === "pending" && orderData.preferredCourierId;
+          if (orderData.courierId) {
+            // مندوب معيَّن مسبقاً — لا حاجة لبطاقة عامة
+            t.delete(boardRef);
+          } else {
+            t.set(
+              boardRef,
+              orderBoardPayload(
+                orderId,
+                orderData,
+                "Ready",
+                !preferredPending,
+                preferredPending ? orderData.preferredCourierId : null,
+                now,
+              ),
+            );
+          }
+        } else if (orderData.preferredCourierId
+                   && orderData.courierInviteStatus === "pending") {
+          t.set(boardRef, { status: newStatus, updatedAt: now }, { merge: true });
+        }
+        return { ok: true, notify: null };
       }
 
-      // تحديث الحالة للحالات الأخرى
-      t.update(orderRef, { status: newStatus, updatedAt: Timestamp.now() });
-      return { ok: true };
+      // ✅ إلغاء (أو أي انتقال متبقٍ): تحديث الطلب وحذف البطاقة العامة.
+      t.update(orderRef, baseUpdate);
+      t.delete(boardRef);
+      return {
+        ok: true,
+        notify:
+          newStatus === "Cancelled" && orderData.userId !== uid
+            ? {
+                userId: orderData.userId,
+                event: "Cancelled",
+                title: "تم إلغاء الطلب",
+                body: `أُلغي طلبك من ${orderData.restaurantName}${
+                  cancelReason ? ` — السبب: ${cancelReason}` : ""
+                }.`,
+                type: "order_cancelled",
+                pushData: { url: "/orders", tag: `status-${orderId}` },
+              }
+            : null,
+      };
     });
-  }
+
+    if (result.notify) {
+      const n = result.notify;
+      await notifyOnce(
+        `${orderId}_${n.event}`,
+        n.userId,
+        n.title,
+        n.body,
+        n.type,
+        orderId,
+        { title: n.title, body: n.body, data: n.pushData },
+      );
+    }
+
+    return { ok: true };
+  },
 );
 
-/**
- * ✅ التحقق من كود خصم قبل الدفع — بديل قراءة مجموعة promoCodes كاملة
- *    من العميل (كانت القراءة متاحة للجميع فيحصر أي شخص كل الأكوام النشطة).
- *    يتحقق أيضاً من الاستخدام المسبق ليعرف العميل مبكراً بما كان سيفشل
- *    عند placeOrder لاحقاً.
- */
 export const checkPromo = onCall(
   { region: "europe-west1" },
   async (request) => {
@@ -630,7 +940,21 @@ export const requestCourier = onCall(
       throw new HttpsError("resource-exhausted", "تم إرسال الطلب للمندوبين قبل قليل — انتظر دقيقتين");
     }
 
-    await orderRef.update({ lastCourierRequestedAt: Timestamp.now() });
+    const now = Timestamp.now();
+    await orderRef.update({ lastCourierRequestedAt: now });
+    // ✅ إنشاء/تحديث بطاقة الطلب العامة (تدعم أيضاً الطلبات الجاهزة قبل
+    //    نشر هذه النسخة والتي لا بطاقة لها بعد).
+    await db.doc(`orderBoard/${orderId}`).set(
+      orderBoardPayload(
+        orderId,
+        orderData,
+        "Ready",
+        !(orderData.courierInviteStatus === "pending" && orderData.preferredCourierId),
+        orderData.courierInviteStatus === "pending" ? orderData.preferredCourierId : null,
+        now,
+      ),
+      { merge: true },
+    );
 
     // Push لكل المندوبين
     const couriersSnap = await db.collection("users")
@@ -657,42 +981,222 @@ export const requestCourier = onCall(
 );
 
 export const settleDriverCash = onCall(
-  { region: "europe-west1" },
+  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
-    const { driverId } = request.data;
-    if (!driverId) throw new HttpsError("invalid-argument", "معرّف السائق مطلوب");
-    
-    const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== 'admin') throw new HttpsError("permission-denied", "الإدارة فقط");
+    const { driverId, amountReceived, notes, settlementId } = request.data || {};
+    if (typeof driverId !== "string" || !driverId) {
+      throw new HttpsError("invalid-argument", "معرّف السائق مطلوب");
+    }
+    const received = round2(Number(amountReceived));
+    if (!Number.isFinite(received) || received < 0 || received > 10_000_000) {
+      throw new HttpsError("invalid-argument", "المبلغ المستلم غير صالح");
+    }
+    if (settlementId !== undefined
+        && (typeof settlementId !== "string" || settlementId.length > 128)) {
+      throw new HttpsError("invalid-argument", "معرّف التسوية غير صالح");
+    }
+    const noteText = typeof notes === "string" ? notes.trim().slice(0, 300) : "";
 
-    // ✅ التحقق من وجود محفظة السائق
-    const walletSnap = await db.doc(`driverWallets/${driverId}`).get();
-    if (!walletSnap.exists) {
-      throw new HttpsError("not-found", "محفظة السائق غير موجودة");
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (userSnap.data()?.role !== "admin") {
+      throw new HttpsError("permission-denied", "الإدارة فقط");
     }
 
-    // ✅ سجل تسوية دائم قبل التصفير
-    const wallet = walletSnap.data()!;
-    await db.collection("settlements").add({
-      driverId,
-      amount: wallet.totalCashInHand || 0,
-      ordersCount: wallet.cashOrdersSinceSettlement || 0,
-      settledBy: uid,
-      createdAt: Timestamp.now(),
+    const summary = await db.runTransaction(async (t) => {
+      const now = Timestamp.now();
+      const walletRef = db.doc(`driverWallets/${driverId}`);
+      const walletSnap = await t.get(walletRef);
+      if (!walletSnap.exists) {
+        throw new HttpsError("not-found", "محفظة السائق غير موجودة");
+      }
+      const wallet = walletSnap.data()!;
+      const settlementRef = settlementId
+        ? db.doc(`settlements/${settlementId}`)
+        : db.collection("settlements").doc();
+      if (settlementId) {
+        const existing = await t.get(settlementRef);
+        if (existing.exists) {
+          return {
+            duplicate: true,
+            settlementId: settlementRef.id,
+            amountExpected: Number(existing.data()?.amountExpected) || 0,
+            amountReceived: Number(existing.data()?.amountReceived) || 0,
+            shortageCarried: Number(existing.data()?.shortageCarried) || 0,
+            overageCredit: Number(existing.data()?.overageCredit) || 0,
+          };
+        }
+      }
+
+      // ✅ المصدر الأساسي هو cashDueToAdmin؛ الرصيد القديم fallback للتوافق.
+      const expected = round2(
+        Number(
+          wallet.cashDueToAdmin !== undefined
+            ? wallet.cashDueToAdmin
+            : wallet.totalCashInHand,
+        ) || 0,
+      );
+      const difference = round2(received - expected);
+      const shortageCarried = round2(Math.max(0, expected - received));
+      const overageCredit = round2(Math.max(0, received - expected));
+
+      t.set(settlementRef, {
+        settlementId: settlementRef.id,
+        type: "driver_cash_settlement",
+        driverId,
+        amountExpected: expected,
+        amountReceived: received,
+        difference,
+        shortageCarried,
+        overageCredit,
+        ordersCount: Number(wallet.cashOrdersSinceSettlement) || 0,
+        totalCashCollected: round2(Number(wallet.totalCashInHand) || 0),
+        settledBy: uid,
+        settledByName: userSnap.data()?.displayName || null,
+        notes: noteText,
+        createdAt: now,
+      });
+
+      t.set(
+        walletRef,
+        {
+          totalCashInHand: 0,
+          // ✅ العجز لا يُمسح: يُرحَّل كدين على المندوب حتى التسوية التالية.
+          cashDueToAdmin: shortageCarried,
+          cashOrdersSinceSettlement: 0,
+          creditBalance: FieldValue.increment(overageCredit),
+          totalShortage: FieldValue.increment(shortageCarried),
+          lastSettlementAt: now,
+          lastSettlementId: settlementRef.id,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+
+      return {
+        duplicate: false,
+        settlementId: settlementRef.id,
+        amountExpected: expected,
+        amountReceived: received,
+        shortageCarried,
+        overageCredit,
+      };
     });
 
-    // ✅ تصفير الحقول الصحيحة
-    await db.doc(`driverWallets/${driverId}`).set({
-      totalCashInHand: 0,
-      cashOrdersSinceSettlement: 0,
-      lastSettlementAt: Timestamp.now(),
-      updatedAt: Timestamp.now()
-    }, { merge: true });
-    
-    return { ok: true };
+    return { ok: true, ...summary };
+  }
+);
+
+/**
+ * ✅ صرف مستحقات مطعم — إجراء مالي للأدمن فقط، داخل معاملة واحدة:
+ *    يقرأ الرصيد المعلق، يسجّل الصرف في restaurantPayouts وledger،
+ *    ثم يخصم المبلغ. لا يمكن صرف نفس الرصيد مرتين.
+ */
+export const settleRestaurantPayable = onCall(
+  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
+
+    const { restaurantId, amountPaid, notes, payoutId } = request.data || {};
+    if (typeof restaurantId !== "string" || !restaurantId) {
+      throw new HttpsError("invalid-argument", "معرّف المطعم مطلوب");
+    }
+    const paid = round2(Number(amountPaid));
+    if (!Number.isFinite(paid) || paid <= 0 || paid > 10_000_000) {
+      throw new HttpsError("invalid-argument", "مبلغ الصرف غير صالح");
+    }
+    if (payoutId !== undefined
+        && (typeof payoutId !== "string" || payoutId.length > 128)) {
+      throw new HttpsError("invalid-argument", "معرّف الصرف غير صالح");
+    }
+    const noteText = typeof notes === "string" ? notes.trim().slice(0, 300) : "";
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (userSnap.data()?.role !== "admin") {
+      throw new HttpsError("permission-denied", "الإدارة فقط");
+    }
+
+    const summary = await db.runTransaction(async (t) => {
+      const now = Timestamp.now();
+      const walletRef = db.doc(`restaurantWallets/${restaurantId}`);
+      const walletSnap = await t.get(walletRef);
+      if (!walletSnap.exists) {
+        throw new HttpsError("not-found", "لا توجد مستحقات مسجلة لهذا المطعم");
+      }
+      const pending = round2(Number(walletSnap.data()?.pendingBalance) || 0);
+      if (pending <= 0) {
+        throw new HttpsError("failed-precondition", "لا يوجد رصيد مستحق لهذا المطعم");
+      }
+      const payoutRef = payoutId
+        ? db.doc(`restaurantPayouts/${payoutId}`)
+        : db.collection("restaurantPayouts").doc();
+      if (payoutId) {
+        const existing = await t.get(payoutRef);
+        if (existing.exists) {
+          return {
+            duplicate: true,
+            payoutId: payoutRef.id,
+            amountExpected: Number(existing.data()?.amountExpected) || 0,
+            amountPaid: Number(existing.data()?.amountPaid) || 0,
+            remainingBalance: Number(existing.data()?.remainingBalance) || 0,
+          };
+        }
+      }
+
+      const remainingBalance = round2(Math.max(0, pending - paid));
+      const overpayment = round2(Math.max(0, paid - pending));
+
+      t.set(payoutRef, {
+        payoutId: payoutRef.id,
+        type: "restaurant_payout",
+        restaurantId,
+        amountExpected: pending,
+        amountPaid: paid,
+        remainingBalance,
+        overpayment,
+        paidBy: uid,
+        paidByName: userSnap.data()?.displayName || null,
+        notes: noteText,
+        createdAt: now,
+      });
+      t.set(
+        walletRef,
+        {
+          pendingBalance: remainingBalance,
+          lifetimePaid: FieldValue.increment(paid),
+          advanceBalance: FieldValue.increment(overpayment),
+          lastPayoutAt: now,
+          lastPayoutId: payoutRef.id,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      t.set(db.doc(`ledger/${payoutRef.id}`), {
+        entryId: payoutRef.id,
+        type: "restaurant_payout",
+        restaurantId,
+        amountExpected: pending,
+        amountPaid: paid,
+        remainingBalance,
+        overpayment,
+        postedBy: uid,
+        createdAt: now,
+      });
+
+      return {
+        duplicate: false,
+        payoutId: payoutRef.id,
+        amountExpected: pending,
+        amountPaid: paid,
+        remainingBalance,
+        overpayment,
+      };
+    });
+
+    return { ok: true, ...summary };
   }
 );
 
@@ -711,7 +1215,7 @@ export const respondToCourierInvite = onCall(
       throw new HttpsError("invalid-argument", "بيانات غير مكتملة");
     }
 
-    return await db.runTransaction(async (t) => {
+    const result = await db.runTransaction(async (t) => {
       const orderRef = db.doc(`orders/${orderId}`);
       const orderSnap = await t.get(orderRef);
       
@@ -755,19 +1259,11 @@ export const respondToCourierInvite = onCall(
           courierId: uid,
           courierInviteStatus: 'accepted',
           courierInviteExpiresAt: null,
+          courierAssignedAt: Timestamp.now(),
           updatedAt: Timestamp.now()
         });
-
-        // إرسال إشعار للزبون بأن شوفيره قبل الطلب
-        await db.collection('notifications').add({
-          userId: orderData.userId,
-          title: 'تم قبول طلبك!',
-          body: `${orderData.customerName}, شوفيرك الخاص سيتابع طلبك حتى التسليم.`,
-          orderId,
-          type: 'courier_accepted',
-          createdAt: Timestamp.now(),
-          read: false
-        });
+        // ✅ لم يعد الطلب عاماً — المندوب يقرأ تفاصيله عبر courierId
+        t.delete(db.doc(`orderBoard/${orderId}`));
       } else {
         // ✅ رفض الدعوة: تحرير الطلب للجميع
         t.update(orderRef, {
@@ -776,10 +1272,40 @@ export const respondToCourierInvite = onCall(
           courierInviteExpiresAt: null,
           updatedAt: Timestamp.now()
         });
+        if (orderData.status === 'Ready') {
+          t.set(db.doc(`orderBoard/${orderId}`), {
+            preferredCourierId: null,
+            available: true,
+            updatedAt: Timestamp.now(),
+          }, { merge: true });
+        } else {
+          t.delete(db.doc(`orderBoard/${orderId}`));
+        }
       }
 
-      return { ok: true };
+      return {
+        ok: true,
+        notify: accept
+          ? {
+              userId: orderData.userId,
+              title: 'تم قبول طلبك!',
+              body: `شوفيرك الخاص سيتابع طلبك حتى التسليم.`,
+            }
+          : null,
+      };
     });
+
+    if (result.notify) {
+      await notifyOnce(
+        `${orderId}_courier_accepted`,
+        result.notify.userId,
+        result.notify.title,
+        result.notify.body,
+        'courier_accepted',
+        orderId,
+      );
+    }
+    return { ok: true };
   }
 );
 
@@ -816,6 +1342,16 @@ export const checkExpiredCourierInvites = onSchedule(
         courierInviteExpiresAt: null,
         updatedAt: now
       });
+      const boardRef = db.doc(`orderBoard/${doc.id}`);
+      if (doc.data().status === 'Ready') {
+        batch.set(boardRef, {
+          preferredCourierId: null,
+          available: true,
+          updatedAt: now,
+        }, { merge: true });
+      } else {
+        batch.delete(boardRef);
+      }
       count++;
     });
 

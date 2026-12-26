@@ -23,6 +23,7 @@ const emptyForm = {
   etaMinutes: 30,
   address: "",
   image: "",
+  commissionPercent: 0,
 };
 
 export function RestaurantsTab() {
@@ -54,6 +55,7 @@ export function RestaurantsTab() {
       etaMinutes: Number(rest.etaMinutes ?? 30),
       address: rest.address || "",
       image: rest.image || "",
+      commissionPercent: Number(rest.commissionPercent ?? 0),
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -77,6 +79,10 @@ export function RestaurantsTab() {
           deliveryFee: Number(restForm.deliveryFee),
           etaMinutes: Number(restForm.etaMinutes),
           address: restForm.address.trim(),
+          commissionPercent: Math.min(
+            100,
+            Math.max(0, Number(restForm.commissionPercent) || 0),
+          ),
         };
         // حذف الرابط يعني إزالة الحقل تماماَ (بدلاً من تخزين "")
         if (restForm.image) payload.image = restForm.image;
@@ -95,6 +101,10 @@ export function RestaurantsTab() {
         etaMinutes: Number(restForm.etaMinutes),
         address: restForm.address,
         active: true,
+        commissionPercent: Math.min(
+          100,
+          Math.max(0, Number(restForm.commissionPercent) || 0),
+        ),
         coverGradient: "from-primary to-primary-soft",
         logoGradient: "from-primary to-orange-600",
       };
@@ -217,6 +227,27 @@ export function RestaurantsTab() {
                 className={inputClass}
               />
             </div>
+          </div>
+          <div>
+            <label className={labelClass}>عمولة المنصة (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step="0.5"
+              value={restForm.commissionPercent}
+              onChange={(e) =>
+                setRestForm({
+                  ...restForm,
+                  commissionPercent: Number(e.target.value),
+                })
+              }
+              className={inputClass}
+            />
+            <p className="mt-1 text-[10px] text-foreground-muted">
+              تُحسب من صافي الطعام بعد الخصم. 0 = بلا عمولة. تُثبَّت على كل
+              طلب عند التسليم ولا تتأثر بتغييرها لاحقاً.
+            </p>
           </div>
           <div>
             <label className={labelClass}>العنوان</label>

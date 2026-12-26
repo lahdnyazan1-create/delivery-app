@@ -114,13 +114,43 @@ export async function assignDriverToOrder(orderId: string, driverId: string): Pr
   }
 }
 
-export interface SettleDriverCashPayload { driverId: string; }
-const settleDriverCashFn = httpsCallable<SettleDriverCashPayload, { ok: boolean }>(functionsRegional, "settleDriverCash");
+export interface SettleDriverCashPayload {
+  driverId: string;
+  amountReceived: number;
+  notes?: string;
+  settlementId?: string;
+}
+interface SettleDriverCashResult {
+  ok: boolean;
+  settlementId?: string;
+  amountExpected?: number;
+  amountReceived?: number;
+  shortageCarried?: number;
+  overageCredit?: number;
+  duplicate?: boolean;
+}
+const settleDriverCashFn = httpsCallable<SettleDriverCashPayload, SettleDriverCashResult>(
+  functionsRegional,
+  "settleDriverCash",
+);
 
-export async function settleDriverCash(driverId: string): Promise<{ ok: boolean; message?: string }> {
+export async function settleDriverCash(
+  driverId: string,
+  amountReceived: number,
+  notes?: string,
+): Promise<{ ok: boolean; message?: string; result?: SettleDriverCashResult }> {
   try {
-    await settleDriverCashFn({ driverId });
-    return { ok: true };
+    const settlementId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const res = await settleDriverCashFn({
+      driverId,
+      amountReceived,
+      notes,
+      settlementId,
+    });
+    return { ok: true, result: res.data };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "فشلت التسوية") };
   }
@@ -292,4 +322,60 @@ function extractErrorMessage(error: unknown, fallback: string): string {
     }
   }
   return fallback;
+}
+
+
+// ----------------------------------------------------------------------------
+// ✅ صرف مستحقات مطعم — للأدمن فقط (الخادم يتحقق من الدور والرصيد)
+// ----------------------------------------------------------------------------
+
+const settleRestaurantPayableFn = httpsCallable<
+  {
+    restaurantId: string;
+    amountPaid: number;
+    notes?: string;
+    payoutId?: string;
+  },
+  {
+    ok: boolean;
+    payoutId?: string;
+    amountExpected?: number;
+    amountPaid?: number;
+    remainingBalance?: number;
+    overpayment?: number;
+    duplicate?: boolean;
+  }
+>(functionsRegional, "settleRestaurantPayable");
+
+export async function settleRestaurantPayable(
+  restaurantId: string,
+  amountPaid: number,
+  notes?: string,
+): Promise<{
+  ok: boolean;
+  message?: string;
+  result?: {
+    payoutId?: string;
+    amountExpected?: number;
+    amountPaid?: number;
+    remainingBalance?: number;
+    overpayment?: number;
+    duplicate?: boolean;
+  };
+}> {
+  try {
+    const payoutId =
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const res = await settleRestaurantPayableFn({
+      restaurantId,
+      amountPaid,
+      notes,
+      payoutId,
+    });
+    return { ok: true, result: res.data };
+  } catch (error: unknown) {
+    return { ok: false, message: extractErrorMessage(error, "فشل صرف المستحقات") };
+  }
 }

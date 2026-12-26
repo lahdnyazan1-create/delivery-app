@@ -95,12 +95,13 @@ service cloud.firestore {
     }
 
     match /orders/{orderId} {
-      // ✅ السائق يرى فقط طلباته الخاصة، المطعم يرى فقط طلبات مطعمه، والزبون يرى طلباته
-      // تعديل: السماح للسائقين برؤية الطلبات الجاهزة (Ready) لتوزيعها
+      // ✅ السائق يرى فقط الطلب المسند إليه (courierId)، وليس كل الطلبات
+      //    الجاهزة. الطلبات المتاحة تُعرض من orderBoard المُجرَّد بلا بيانات
+      //    الزبون، ثم تصبح كاملة بعد الإسناد.
       allow read: if isSignedIn()
                   && (resource.data.userId == request.auth.uid
                       || isAdmin()
-                      || (isCourier() && (resource.data.courierId == request.auth.uid || resource.data.status == 'Ready' || resource.data.preferredCourierId == request.auth.uid))
+                      || (isCourier() && resource.data.courierId == request.auth.uid)
                       || (isRestaurantOwner(resource.data.restaurantId)));
 
       // ✅不允许客户端直接创建 الطلبات - 必须通过 Cloud Function
@@ -108,7 +109,43 @@ service cloud.firestore {
       
       // ✅ كل تغييرات الحالة تمر عبر Cloud Functions (Admin SDK) — منع الكتابة المباشرة
       allow update: if false;
-      allow delete: if isAdmin();
+      // ✅ لا يُحذف طلب أبداً — له أثر مالي/تدقيقي ويُلغى بدل حذفه.
+      allow delete: if false;
+    }
+
+    // ✅ لوحة الطلبات المتاحة للمناديب — بيانات مُجرَّدة فقط بلا اسم/هاتف/
+    //    عنوان/إحداثيات الزبون. تُنشأ وتُحذف من Cloud Functions حصراً.
+    match /orderBoard/{orderId} {
+      allow read: if isAdmin()
+        || (isCourier() && (
+             (resource.data.available == true && resource.data.status == 'Ready')
+             || resource.data.preferredCourierId == request.auth.uid
+           ));
+      allow write: if false;
+    }
+
+    // ✅ بيانات إعدادات المنصة المالية — للأدمن فقط
+    match /platformSettings/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // ✅ محفظة المنصة (العمولات) — قراءة أدمن فقط، كتابة من الدوال
+    match /platformWallet/{docId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ✅ مستحقات المطاعم — صاحب المطعم والأدمن
+    match /restaurantWallets/{restaurantId} {
+      allow read: if isAdmin() || isRestaurantOwner(restaurantId);
+      allow write: if false;
+    }
+
+    // ✅ سجل صرف مستحقات المطاعم — قراءة فقط، الكتابة من الدوال
+    match /restaurantPayouts/{payoutId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId));
+      allow write: if false;
     }
     
     // ✅ الدفتر المالي: الأدمن أو صاحب المطعم — الكتابة للدوال فقط

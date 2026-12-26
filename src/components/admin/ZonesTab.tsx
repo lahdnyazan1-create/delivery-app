@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { useToastStore } from "@/store/useToastStore";
+import { useAppStore } from "@/store/useAppStore";
 import { Zone } from "@/types/database";
 import {
   fetchAllZones,
@@ -15,9 +16,16 @@ import {
 } from "@/lib/firestore";
 import { inputClass, labelClass } from "./shared";
 
-const emptyZoneForm = { name: "", deliveryFee: 5, estimatedMinutes: 30 };
+const emptyZoneForm = {
+  name: "",
+  deliveryFee: 5,
+  estimatedMinutes: 30,
+  minOrder: 0,
+  restaurantIds: [] as string[],
+};
 
 export function ZonesTab() {
+  const { restaurants } = useAppStore();
   // ---------------- Zones state ----------------
   const [zones, setZones] = useState<Zone[]>([]);
   const [zonesLoading, setZonesLoading] = useState(false);
@@ -60,6 +68,8 @@ export function ZonesTab() {
       name: zone.name,
       deliveryFee: Number(zone.deliveryFee ?? 5),
       estimatedMinutes: Number(zone.estimatedMinutes ?? 30),
+      minOrder: Number(zone.minOrder ?? 0),
+      restaurantIds: zone.restaurantIds || [],
     });
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -76,6 +86,8 @@ export function ZonesTab() {
           name: zoneForm.name.trim(),
           deliveryFee: Number(zoneForm.deliveryFee),
           estimatedMinutes: Number(zoneForm.estimatedMinutes),
+          minOrder: Math.max(0, Number(zoneForm.minOrder) || 0),
+          restaurantIds: zoneForm.restaurantIds,
         });
         resetZoneForm();
         useToastStore.getState().success("تم حفظ تعديلات المنطقة");
@@ -87,6 +99,8 @@ export function ZonesTab() {
         name: zoneForm.name.trim(),
         deliveryFee: Number(zoneForm.deliveryFee),
         estimatedMinutes: Number(zoneForm.estimatedMinutes),
+        minOrder: Math.max(0, Number(zoneForm.minOrder) || 0),
+        restaurantIds: zoneForm.restaurantIds,
         active: true,
       });
       resetZoneForm();
@@ -207,6 +221,59 @@ export function ZonesTab() {
               />
             </div>
           </div>
+          <div>
+            <label className={labelClass}>الحد الأدنى للطلب (₪)</label>
+            <input
+              type="number"
+              min={0}
+              value={zoneForm.minOrder}
+              onChange={(e) =>
+                setZoneForm({
+                  ...zoneForm,
+                  minOrder: Number(e.target.value),
+                })
+              }
+              className={inputClass}
+            />
+            <p className="mt-1 text-[10px] text-foreground-muted">
+              0 = بلا حد أدنى. يرفض الخادم أي طلب أقل من هذا المبلغ.
+            </p>
+          </div>
+          <div>
+            <label className={labelClass}>المطاعم التي تخدمها المنطقة</label>
+            <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-glass-border bg-secondary p-2">
+              {restaurants.length === 0 ? (
+                <p className="text-[11px] text-foreground-muted">لا مطاعم بعد.</p>
+              ) : (
+                restaurants.map((rest) => {
+                  const checked = zoneForm.restaurantIds.includes(rest.id);
+                  return (
+                    <label
+                      key={rest.id}
+                      className="flex items-center gap-2 rounded-lg px-1 py-1 text-xs"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setZoneForm({
+                            ...zoneForm,
+                            restaurantIds: e.target.checked
+                              ? [...zoneForm.restaurantIds, rest.id]
+                              : zoneForm.restaurantIds.filter((id) => id !== rest.id),
+                          })
+                        }
+                      />
+                      <span>{rest.name}</span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+            <p className="mt-1 text-[10px] text-foreground-muted">
+              بلا تحديد = كل المطاعم. يُنفَّذ التحقق في الخادم عند الطلب.
+            </p>
+          </div>
           <button
             type="submit"
             disabled={zoneBusy}
@@ -256,6 +323,12 @@ export function ZonesTab() {
                     <h3 className="text-base font-bold">{zone.name}</h3>
                     <p className="text-xs text-foreground-muted">
                       {zone.estimatedMinutes ?? "—"} دقيقة تقريباً
+                      {Number(zone.minOrder) > 0
+                        ? ` · حد أدنى ${zone.minOrder} ₪`
+                        : ""}
+                      {zone.restaurantIds && zone.restaurantIds.length > 0
+                        ? ` · ${zone.restaurantIds.length} مطعم`
+                        : " · كل المطاعم"}
                     </p>
                   </div>
                   <button

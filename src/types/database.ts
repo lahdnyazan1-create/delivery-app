@@ -39,6 +39,8 @@ export interface Restaurant {
   ratingCount?: number;
   /** @deprecated استُبدل بـ zone.deliveryFee */
   deliveryFee: number;
+  /** ✅ نسبة عمولة المنصة من صافي قيمة الطعام (0-100) — قابلة للتعديل لكل مطعم */
+  commissionPercent?: number;
   etaMinutes: number;
   coverGradient?: string;
   logoGradient?: string;
@@ -100,10 +102,63 @@ export interface Zone {
 
 export interface DriverWallet {
   driverId: string;
+  /** إجمالي الكاش المحصل منذ آخر تسوية (للتدقيق) */
   totalCashInHand: number;
+  /** ✅ المبلغ المستحق تسليمه للإدارة بعد استثناء أرباح المندوب */
+  cashDueToAdmin?: number;
+  /** ✅ إجمالي أرباح التوصيل التراكمية */
+  totalEarnings?: number;
   cashOrdersSinceSettlement: number;
+  /** رصيد دائن من تسوية زائدة */
+  creditBalance?: number;
+  /** تراكم العجز المرحَّل */
+  totalShortage?: number;
   lastSettlementAt?: number | null;
+  lastSettlementId?: string;
   updatedAt?: number;
+}
+
+export interface RestaurantWallet {
+  restaurantId: string;
+  pendingBalance: number;
+  lifetimeEarned: number;
+  updatedAt?: number;
+}
+
+export interface FinancialBreakdown {
+  orderTotal: number;
+  customerPaid: number;
+  restaurantPayable: number;
+  platformCommission: number;
+  commissionPercent: number;
+  deliveryFee: number;
+  courierEarning: number;
+  courierCashDueToAdmin: number;
+  cashVariance: number;
+}
+
+export interface OrderStatusEvent {
+  status: OrderStatus;
+  at: number | { toMillis: () => number } | null;
+  by?: string;
+  role?: string;
+  reason?: string;
+}
+
+export interface Settlement {
+  id: string;
+  driverId: string;
+  amountExpected: number;
+  amountReceived: number;
+  difference: number;
+  shortageCarried: number;
+  overageCredit: number;
+  ordersCount: number;
+  totalCashCollected?: number;
+  settledBy: string;
+  settledByName?: string | null;
+  notes?: string;
+  createdAt?: number;
 }
 
 export type PaymentMethod = "CASH"; // ✅ الدفع عند الاستلام فقط خلال الـ 3 سنوات الأولى
@@ -128,6 +183,27 @@ export const STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 // ✅ إضافة selectedAddons و addonsPrice للواجهة لتطابق ما يحفظه السيرفر
+/** ✅ بطاقة الطلب المتاح للمندوب — بلا أي بيانات شخصية للزبون */
+export interface OrderBoardEntry {
+  id: string;
+  orderId?: string;
+  restaurantId: string;
+  restaurantName: string;
+  zoneId?: string | null;
+  zoneName?: string | null;
+  itemCount: number;
+  subtotal: number;
+  deliveryFee: number;
+  total: number;
+  etaMinutes?: number;
+  status: OrderStatus;
+  available: boolean;
+  preferredCourierId?: string | null;
+  createdAt: number;
+  readyAt?: number | null;
+  updatedAt?: number;
+}
+
 export interface OrderItem {
   dishId?: string;
   id?: string;
@@ -151,6 +227,22 @@ export interface Order {
   total: number;
   promoCode?: string | null;
   status: OrderStatus;
+  /** ✅ سجل زمني لكل انتقال حالة (لا يُعدَّل من العميل) */
+  statusHistory?: OrderStatusEvent[];
+  /** ✅ ملخص مالي ثابت يُكتب عند التسليم */
+  financials?: FinancialBreakdown;
+  paymentStatus?: "unpaid" | "cash_collected" | "cash_short";
+  cashCollected?: number;
+  cancelReason?: string;
+  cancelledAt?: number;
+  pickedUpAt?: number;
+  deliveryProof?: {
+    confirmedBy: string;
+    confirmedAt: number | { toMillis: () => number };
+    courierId: string;
+    collectedAmount: number;
+    note?: string | null;
+  };
   courierId?: string | null;
   /** ينسخهما updateOrderStatus من ملف المندوب عند الاستلام — للاتصال به */
   courierName?: string | null;
