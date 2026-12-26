@@ -147,7 +147,7 @@ function DriverDashboardContent() {
     () =>
       new Set(
         myOrders
-          .filter((o) => o.status === "OutForDelivery")
+          .filter((o) => o.status === "PickedUp" || o.status === "OnTheWay")
           .map((o) => o.zoneId),
       ),
     [myOrders],
@@ -193,6 +193,18 @@ function DriverDashboardContent() {
     } else if (result?.message) {
       showError(result.message);
     }
+  };
+
+  const handleAdvance = async (
+    orderId: string,
+    status: "Assigned" | "PickedUp" | "OnTheWay",
+    successMessage: string,
+  ) => {
+    setDelivering(orderId);
+    const result = await updateOrderStatus(orderId, status);
+    setDelivering(null);
+    if (result.ok) useToastStore.getState().success(successMessage);
+    else showError(result.message || "تعذّر تحديث الحالة");
   };
 
   const handleMarkDelivered = async (orderId: string) => {
@@ -479,7 +491,7 @@ function DriverDashboardContent() {
                   </div>
                 </div>
                 <p className="rounded-lg bg-secondary px-3 py-2 text-[11px] text-foreground-muted">
-                  🔒 بيانات الزبون والعنوان تظهر بعد استلام الطلب فقط.
+                  🔒 بيانات الزبون والعنوان تظهر بعد إسناد الطلب إليك فقط.
                 </p>
                 <button
                   type="button"
@@ -488,7 +500,7 @@ function DriverDashboardContent() {
                   className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
                 >
                   <PackageCheck className="size-4" />
-                  {claiming === order.id ? "جارِ الاستلام..." : "استلام الطلب"}
+                  {claiming === order.id ? "جارِ الإسناد..." : "أسند لي الطلب"}
                 </button>
               </div>
             ))
@@ -584,7 +596,7 @@ function DriverDashboardContent() {
 
                 {/* ✅ فتح الموقع في تطبيق الخرائط — يظهر عند وجود إحداثيات GPS */}
                 {tab === "my-orders" &&
-                  order.status === "OutForDelivery" &&
+                  (order.status === "OnTheWay" || order.status === "PickedUp") &&
                   order.customerLat != null &&
                   order.customerLng != null && (
                     <a
@@ -638,14 +650,48 @@ function DriverDashboardContent() {
                     {order.status === "Ready" ? (
                       <button
                         type="button"
-                        onClick={() => handleClaim(order.id)}
-                        disabled={claiming === order.id}
+                        onClick={() =>
+                          handleAdvance(order.id, "Assigned", "تم إسناد الطلب إليك")
+                        }
+                        disabled={delivering === order.id}
                         className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
                       >
                         <PackageCheck className="size-4" />
-                        {claiming === order.id ? "جارِ الاستلام..." : "استلمت الطلب من المطعم"}
+                        {delivering === order.id ? "جارِ التحديث..." : "بدء استلام الطلب"}
                       </button>
-                    ) : order.status === "OutForDelivery" ? (
+                    ) : order.status === "Assigned" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleAdvance(
+                            order.id,
+                            "PickedUp",
+                            "تم تسجيل استلام الطعام من المطعم",
+                          )
+                        }
+                        disabled={delivering === order.id}
+                        className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        <PackageCheck className="size-4" />
+                        {delivering === order.id
+                          ? "جارِ التحديث..."
+                          : "استلمت الطعام من المطعم"}
+                      </button>
+                    ) : order.status === "PickedUp" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleAdvance(order.id, "OnTheWay", "بدأت التوصيل")
+                        }
+                        disabled={delivering === order.id}
+                        className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-accent py-2.5 text-xs font-bold text-white disabled:opacity-60"
+                      >
+                        <PackageCheck className="size-4" />
+                        {delivering === order.id
+                          ? "جارِ التحديث..."
+                          : "انطلقت إلى العميل"}
+                      </button>
+                    ) : order.status === "OnTheWay" ? (
                       <button
                         type="button"
                         onClick={() => handleMarkDelivered(order.id)}

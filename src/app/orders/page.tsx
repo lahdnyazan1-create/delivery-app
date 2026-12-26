@@ -29,7 +29,8 @@ export default function OrdersPage() {
               يظهر كبطاقة نشطة ويقود لتتبع بلا معنى */}
           {activeOrder &&
             activeOrder.status !== "Delivered" &&
-            activeOrder.status !== "Cancelled" && (
+            activeOrder.status !== "Cancelled" &&
+            activeOrder.status !== "Rejected" && (
             <Link
               href="/order-tracking"
               className="glass no-select mb-5 flex items-center gap-3 rounded-2xl p-4"

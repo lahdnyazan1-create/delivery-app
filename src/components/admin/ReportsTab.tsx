@@ -184,7 +184,14 @@ export function ReportsTab() {
                     </td>
                     <td className="p-3">{r.ordersCount}</td>
                     <td className="p-3 text-accent">{r.deliveredCount}</td>
-                    <td className="p-3 text-danger">{r.cancelledCount}</td>
+                    <td className="p-3 text-danger">
+                      {r.cancelledCount}
+                      {(r.rejectedCount || 0) > 0 && (
+                        <span className="block text-[10px] text-foreground-muted">
+                          +{r.rejectedCount} مرفوض
+                        </span>
+                      )}
+                    </td>
                     <td className="p-3 font-mono">{formatPrice(r.grossSales || 0)}</td>
                     <td className="p-3 font-mono">{formatPrice(r.platformCommission || 0)}</td>
                     <td className="p-3 font-mono">{formatPrice(r.restaurantNet || 0)}</td>

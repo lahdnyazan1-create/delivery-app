@@ -34,7 +34,10 @@ export function AnalyticsTab() {
     .reduce((acc, curr) => acc + curr.total, 0);
 
   const activeOrders = orders.filter(
-    (o) => o.status !== "Delivered" && o.status !== "Cancelled",
+    (o) =>
+      o.status !== "Delivered" &&
+      o.status !== "Rejected" &&
+      o.status !== "Cancelled",
   );
 
   const avgAll =

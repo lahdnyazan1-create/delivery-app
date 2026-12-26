@@ -28,12 +28,13 @@ import {
 } from "@/lib/contact";
 
 const STEPS: OrderStatus[] = [
-  "Scheduled",
   "Pending",
   "Accepted",
   "Preparing",
   "Ready",
-  "OutForDelivery",
+  "Assigned",
+  "PickedUp",
+  "OnTheWay",
   "Delivered",
 ];
 
@@ -41,9 +42,12 @@ const STEP_LABELS: Record<OrderStatus, string> = {
   Scheduled: "طلب مجدول",
   Pending: "قيد الانتظار",
   Accepted: "تم القبول من المطعم",
+  Rejected: "رفض المطعم الطلب",
   Preparing: "قيد التحضير",
   Ready: "جاهز للتوصيل",
-  OutForDelivery: "في الطريق إليك",
+  Assigned: "أُسند لمندوب",
+  PickedUp: "المندوب استلم الطعام",
+  OnTheWay: "في الطريق إليك",
   Delivered: "تم التوصيل",
   Cancelled: "ملغي",
 };
@@ -82,7 +86,7 @@ export default function OrderTrackingPage() {
   //    لقراءة ملف المندوب من العميل (كانت القواعد تسمح بقراءة هاتف كل المندوبين).
   useEffect(() => {
     setCourierPhone(
-      activeOrder?.status === "OutForDelivery"
+      activeOrder?.status === "OnTheWay" || activeOrder?.status === "PickedUp"
         ? activeOrder?.courierPhone || null
         : null,
     );
@@ -121,7 +125,10 @@ export default function OrderTrackingPage() {
   useEffect(() => {
     if (!activeOrder && orders.length > 0) {
       const ongoing = orders.find(
-        (o) => o.status !== "Delivered" && o.status !== "Cancelled",
+        (o) =>
+          o.status !== "Delivered" &&
+          o.status !== "Cancelled" &&
+          o.status !== "Rejected",
       );
       if (ongoing) setActiveOrder(ongoing);
     }
@@ -237,6 +244,9 @@ export default function OrderTrackingPage() {
         </div>
       )}
 
+      {!isCancelled &&
+        activeOrder.status !== "Scheduled" &&
+        activeOrder.status !== "Rejected" && (
       <ol className="glass mb-5 space-y-0 rounded-3xl p-4">
         {STEPS.map((step, i) => {
           const done = i <= stepIndex;
@@ -279,6 +289,7 @@ export default function OrderTrackingPage() {
           );
         })}
       </ol>
+        )}
 
       <div className="glass mb-4 rounded-3xl p-4">
         <p className="mb-1 text-sm font-bold">التوصيل إلى</p>
@@ -294,7 +305,7 @@ export default function OrderTrackingPage() {
 
       {/* ✅ إجراءات حسب الحالة: الاتصال بالمندوب أثناء التوصيل + الإلغاء قبل التحضير */}
       <div className="mb-4 flex gap-2">
-        {activeOrder.status === "OutForDelivery" && courierPhone && (
+        {(activeOrder.status === "OnTheWay" || activeOrder.status === "PickedUp") && courierPhone && (
           <a
             href={`tel:${courierPhone}`}
             className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-sm font-bold text-white transition active:scale-95"
@@ -302,7 +313,7 @@ export default function OrderTrackingPage() {
             <Phone className="size-4" aria-hidden /> الاتصال بالمندوب
           </a>
         )}
-        {activeOrder.status === "OutForDelivery" && courierWhatsApp && (
+        {(activeOrder.status === "OnTheWay" || activeOrder.status === "PickedUp") && courierWhatsApp && (
           <a
             href={courierWhatsApp}
             target="_blank"

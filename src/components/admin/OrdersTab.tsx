@@ -184,6 +184,12 @@ export function OrdersTab() {
                     order.deliveryAddress ||
                     "—"}
                 </p>
+                {order.scheduledFor != null && (
+                  <p className="rounded-lg bg-amber-500/10 px-2 py-1 text-xs font-bold text-amber-500">
+                    🗓️ مجدول للتوصيل:{" "}
+                    {new Date(order.scheduledFor).toLocaleString("ar-EG")}
+                  </p>
+                )}
                 {/* ✅ اسم المندوب بدل UID الخام — القائمة محملة في نفس التبويب */}
                 <p>
                   <span className="text-foreground-muted">
@@ -264,7 +270,9 @@ export function OrdersTab() {
                     <option value={order.status}>
                       {STATUS_LABELS[order.status]} (الحالي)
                     </option>
-                    {(STATUS_TRANSITIONS[order.status] || []).map(
+                    {(STATUS_TRANSITIONS[order.status] || [])
+                      .filter((s) => s !== "Assigned")
+                      .map(
                       (s) => (
                         <option key={s} value={s}>
                           {STATUS_LABELS[s]}

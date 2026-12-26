@@ -45,11 +45,21 @@ function VendorDashboardContent() {
         (o) =>
           o.status !== "Scheduled" &&
           o.status !== "Delivered" &&
+          o.status !== "Rejected" &&
           o.status !== "Cancelled",
       ),
     [orders],
   );
-  const historyOrders = useMemo(() => orders.filter((o) => o.status === "Delivered" || o.status === "Cancelled"), [orders]);
+  const historyOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === "Delivered" ||
+          o.status === "Rejected" ||
+          o.status === "Cancelled",
+      ),
+    [orders],
+  );
   const visibleOrders =
     tab === "active"
       ? activeOrders

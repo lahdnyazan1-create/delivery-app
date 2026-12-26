@@ -35,7 +35,27 @@ import {
   DriverWallet,
   OrderBoardEntry,
   Settlement,
+  normalizeOrderStatus,
 } from "@/types/database";
+
+
+/** ✅ مابر واحد لكل اشتراكات الطلبات: يطبّع الحالة القديمة OutForDelivery. */
+const mapOrderDoc = (doc: any): Order => {
+  const data = doc.data();
+  return {
+    id: doc.id,
+    ...data,
+    status: normalizeOrderStatus(data.status),
+    statusHistory: Array.isArray(data.statusHistory)
+      ? data.statusHistory.map((e: any) => ({
+          ...e,
+          status: normalizeOrderStatus(e?.status),
+        }))
+      : data.statusHistory,
+    createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
+  } as Order;
+};
 
 export const fetchRestaurants = async (): Promise<Restaurant[]> => {
   const snapshot = await getDocs(collection(db, "restaurants"));
@@ -88,15 +108,7 @@ export const subscribeOrders = (
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {
@@ -168,15 +180,7 @@ export const subscribeCourierOrders = (
   };
 
   const unsub1 = onSnapshot(q1, (snapshot) => {
-    callback(snapshot.docs.map((docSnap) => {
-      const data = docSnap.data();
-      return {
-        id: docSnap.id,
-        ...data,
-        createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-        updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-      } as Order;
-    }));
+    callback(snapshot.docs.map(mapOrderDoc));
   }, (error) => {
     console.error("Courier orders (assigned) subscription error:", error);
     callback([]);
@@ -212,15 +216,7 @@ export const subscribeAllOrders = (
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {
@@ -246,15 +242,7 @@ export const subscribeRestaurantOrders = (
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {

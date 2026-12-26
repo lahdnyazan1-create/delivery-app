@@ -531,15 +531,21 @@ export const placeOrder = onCall<PlaceOrderInput>(
   }
 );
 
+// ✅ آلة الحالة الرسمية: 11 حالة + Scheduled.
+//    "OutForDelivery" تبقى للتوافق فقط مع طلبات قديمة، وتُعامل كـ OnTheWay.
 const validTransitions: Record<string, string[]> = {
-  "Scheduled": ["Pending", "Cancelled"], // Pending يُحرَّر آلياً فقط
-  "Pending": ["Accepted", "Cancelled"],
+  "Scheduled": ["Pending", "Cancelled"],
+  "Pending": ["Accepted", "Rejected", "Cancelled"],
   "Accepted": ["Preparing", "Cancelled"],
+  "Rejected": [],
   "Preparing": ["Ready", "Cancelled"],
-  "Ready": ["OutForDelivery"],
-  "OutForDelivery": ["Delivered"],
+  "Ready": ["Assigned", "Cancelled"],
+  "Assigned": ["PickedUp", "Cancelled"],
+  "PickedUp": ["OnTheWay", "Delivered", "Cancelled"],
+  "OnTheWay": ["Delivered", "Cancelled"],
   "Delivered": [],
-  "Cancelled": []
+  "Cancelled": [],
+  "OutForDelivery": ["Delivered"],
 };
 
 // ✅ تسجيل مستحقات المندوب والمطعم والمنصة في نفس معاملة التسليم.
@@ -625,18 +631,53 @@ export const updateOrderStatus = onCall(
         );
       }
 
-      // ✅ صلاحية الإلغاء: الأدمن، الزبون صاحب الطلب، أو مالك المطعم.
+      // ✅ صلاحية الإلغاء حسب المرحلة (لا إلغاء مجاني بعد بدء الطبخ):
+      //    - الزبون: المجدول/الانتظار/المقبول فقط.
+      //    - المطعم: حتى إسناد المندوب.
+      //    - الأدمن: أي حالة غير منتهية.
       if (newStatus === "Cancelled") {
-        let canCancel = role === "admin" || orderData.userId === uid;
+        const customerAllowed = ["Scheduled", "Pending", "Accepted"];
+        const vendorAllowed = [
+          "Scheduled", "Pending", "Accepted", "Preparing", "Ready", "Assigned",
+        ];
+        let canCancel = role === "admin";
+        if (!canCancel && orderData.userId === uid) {
+          canCancel = customerAllowed.includes(currentStatus);
+        }
         if (!canCancel && role === "vendor" && orderData.restaurantId) {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
-          canCancel = restSnap.exists && restSnap.data()?.ownerId === uid;
+          canCancel =
+            restSnap.exists &&
+            restSnap.data()?.ownerId === uid &&
+            vendorAllowed.includes(currentStatus);
         }
         if (!canCancel) {
-          throw new HttpsError("permission-denied", "ليس لديك صلاحية إلغاء هذا الطلب");
+          throw new HttpsError(
+            "permission-denied",
+            "انتهت مهلة الإلغاء في هذه المرحلة — تواصل مع الدعم",
+          );
         }
 
-        // ✅ تحرير كود الخصم عند الإلغاء
+        // ✅ تحرير كود الخصم عند الإلغاء/الرفض
+        if (orderData.promoCode) {
+          t.set(
+            db.doc(`promoCodes/${orderData.promoCode}`),
+            { usedBy: FieldValue.arrayRemove(orderData.userId) },
+            { merge: true },
+          );
+        }
+      }
+
+      // ✅ رفض المطعم للطلب (Pending → Rejected) قبل بدء التحضير.
+      if (newStatus === "Rejected") {
+        let authorized = role === "admin";
+        if (!authorized && role === "vendor" && orderData.restaurantId) {
+          const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
+          authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
+        }
+        if (!authorized) {
+          throw new HttpsError("permission-denied", "فقط المطعم يمكنه رفض الطلب");
+        }
         if (orderData.promoCode) {
           t.set(
             db.doc(`promoCodes/${orderData.promoCode}`),
@@ -671,9 +712,14 @@ export const updateOrderStatus = onCall(
         baseUpdate.cancelledBy = uid;
         baseUpdate.cancelledAt = now;
       }
+      if (newStatus === "Rejected") {
+        baseUpdate.rejectedAt = now;
+        baseUpdate.rejectionReason = cancelReason || "رفض المطعم الطلب";
+      }
 
-      // ✅ استلام المندوب: منع التزامن والطلبين، ونسخ بيانات التواصل للطلب.
-      if (newStatus === "OutForDelivery") {
+      // ✅ إسناد المندوب (Ready → Assigned): منع التزامن والطلبين، ونسخ
+      //    بيانات التواصل للطلب. لا يعني أن المندوب استلم الطعام بعد.
+      if (newStatus === "Assigned") {
         let courierId: string;
         let courierData: Record<string, any> | undefined;
 
@@ -719,7 +765,7 @@ export const updateOrderStatus = onCall(
         const busySnap = await t.get(
           db.collection("orders")
             .where("courierId", "==", courierId)
-            .where("status", "==", "OutForDelivery")
+            .where("status", "in", ["Assigned", "PickedUp", "OnTheWay", "OutForDelivery"])
             .limit(1),
         );
         if (!busySnap.empty && busySnap.docs[0].id !== orderId) {
@@ -731,7 +777,8 @@ export const updateOrderStatus = onCall(
           courierId,
           courierName: courierData?.displayName || null,
           courierPhone: courierData?.phone || null,
-          pickedUpAt: now,
+          assignedAt: now,
+          courierAssignedAt: now,
         });
         // ✅ حذف البطاقة العامة فور الإسناد — لم يعد للمناديب الاطلاع عليها
         t.delete(boardRef);
@@ -740,9 +787,61 @@ export const updateOrderStatus = onCall(
           ok: true,
           notify: {
             userId: orderData.userId,
-            event: "OutForDelivery",
+            event: "Assigned",
+            title: "تم إسناد مندوب لطلبك 🛵",
+            body: `المندوب ${courierData?.displayName || ""} في طريقه إلى ${orderData.restaurantName} لاستلام طلبك.`.trim(),
+            type: "order_assigned",
+            pushData: { url: "/order-tracking", tag: `status-${orderId}` },
+          },
+        };
+      }
+
+      // ✅ استلام المندوب للطعام من المطعم (Assigned → PickedUp):
+      //    فقط المندوب المسند أو الأدمن، ويُسجَّل وقت الاستلام الحقيقي.
+      if (newStatus === "PickedUp") {
+        if (role !== "admin" && orderData.courierId !== uid) {
+          throw new HttpsError(
+            "permission-denied",
+            "فقط المندوب المسند يمكنه تأكيد استلام الطعام",
+          );
+        }
+        t.update(orderRef, {
+          ...baseUpdate,
+          pickedUpAt: now,
+        });
+        t.delete(boardRef);
+        return {
+          ok: true,
+          notify: {
+            userId: orderData.userId,
+            event: "PickedUp",
+            title: "المندوب استلم طلبك 🛍️",
+            body: `استلم ${orderData.courierName || "المندوب"} طلبك من ${orderData.restaurantName} وسيبدأ التوصيل.`,
+            type: "order_picked_up",
+            pushData: { url: "/order-tracking", tag: `status-${orderId}` },
+          },
+        };
+      }
+
+      // ✅ انطلاق المندوب إلى العميل (PickedUp → OnTheWay).
+      if (newStatus === "OnTheWay") {
+        if (role !== "admin" && orderData.courierId !== uid) {
+          throw new HttpsError(
+            "permission-denied",
+            "فقط المندوب المسند يمكنه بدء التوصيل",
+          );
+        }
+        t.update(orderRef, {
+          ...baseUpdate,
+          onTheWayAt: now,
+        });
+        return {
+          ok: true,
+          notify: {
+            userId: orderData.userId,
+            event: "OnTheWay",
             title: "طلبك في الطريق! 🛵",
-            body: `المندوب استلم طلبك من ${orderData.restaurantName} وهو متوجه إليك الآن.`,
+            body: `${orderData.courierName || "المندوب"} انطلق بطلبك من ${orderData.restaurantName} وهو متوجه إليك الآن.`,
             type: "order_out_for_delivery",
             pushData: { url: "/order-tracking", tag: `status-${orderId}` },
           },
@@ -893,7 +992,12 @@ export const updateOrderStatus = onCall(
       }
 
       // ✅ حالات المطبخ: الأدمن أو مالك المطعم فقط.
-      if (newStatus === "Accepted" || newStatus === "Preparing" || newStatus === "Ready") {
+      if (
+        newStatus === "Accepted" ||
+        newStatus === "Rejected" ||
+        newStatus === "Preparing" ||
+        newStatus === "Ready"
+      ) {
         let authorized = role === "admin";
         if (!authorized && role === "vendor") {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
@@ -904,6 +1008,11 @@ export const updateOrderStatus = onCall(
         }
 
         t.update(orderRef, baseUpdate);
+
+        // ✅ الرفض يغلق الطلب نهائياً — لا تبقى بطاقة عامة أو دعوة معلقة.
+        if (newStatus === "Rejected") {
+          t.delete(boardRef);
+        }
 
         if (newStatus === "Ready") {
           const preferredPending =
@@ -944,6 +1053,13 @@ export const updateOrderStatus = onCall(
             title: "طلبك جاهز 🛎️",
             body: `طلبك من ${orderData.restaurantName} جاهز — بانتظار مندوب.`,
             type: "order_ready",
+          },
+          Rejected: {
+            title: "اعتذر المطعم عن طلبك",
+            body: `${orderData.restaurantName} لم يتمكن من قبول الطلب${
+              cancelReason ? ` — السبب: ${cancelReason}` : ""
+            }. لم يُخصم منك شيء.`,
+            type: "order_rejected",
           },
         };
         const msg = kitchenMessages[newStatus];
@@ -1407,26 +1523,44 @@ export const respondToCourierInvite = onCall(
       }
 
       if (accept) {
+        if (orderData.status !== 'Ready') {
+          throw new HttpsError("failed-precondition", "الطلب لم يصل مرحلة الجاهزية بعد");
+        }
         // ✅ قبول الدعوة: منع السائق المشغول — لو لديه طلب قيد التوصيل
         //    يُرفض قبوله فوراً ويبقى الطلب متاحاً له بعد انتهاء رحلته أو
         //    يتحرر للسائق الآخر عند الرفض/انتهاء المهلة
         //    (القراءة عبر t.get — كل قراءات الـ Transaction يجب أن تمر بها)
         const busySnap = await t.get(db.collection('orders')
           .where('courierId', '==', uid)
-          .where('status', '==', 'OutForDelivery')
+          .where('status', 'in', ['Assigned', 'PickedUp', 'OnTheWay', 'OutForDelivery'])
           .limit(1));
-        if (!busySnap.empty) {
+        if (!busySnap.empty && busySnap.docs[0].id !== orderId) {
           throw new HttpsError("failed-precondition", "أنت مشغول بتوصيل طلب آخر — أكمل رحلتك الحالية أولاً");
         }
+        const courierSnap = await t.get(db.doc(`users/${uid}`));
+        const courierName = courierSnap.data()?.displayName || null;
+        const courierPhone = courierSnap.data()?.phone || null;
+        const now = Timestamp.now();
 
-        // ✅ قبول الدعوة: تعيين السائق للطلب فقط دون تغيير حالة المطبخ.
-        //    كان يقفز بها إلى Accepted قبل موافقة المطعم.
+        // ✅ قبول الدعوة = إسناد (Assigned) وليس استلاماً للطعام.
+        //    ينتقل بعدها المندوب إلى PickedUp ثم OnTheWay بنفسه.
         t.update(orderRef, {
+          status: 'Assigned',
           courierId: uid,
+          courierName,
+          courierPhone,
           courierInviteStatus: 'accepted',
           courierInviteExpiresAt: null,
-          courierAssignedAt: Timestamp.now(),
-          updatedAt: Timestamp.now()
+          courierAssignedAt: now,
+          assignedAt: now,
+          updatedAt: now,
+          statusHistory: FieldValue.arrayUnion({
+            status: 'Assigned',
+            at: now,
+            by: uid,
+            role: 'courier',
+            reason: 'courier_invite_accepted',
+          }),
         });
         // ✅ لم يعد الطلب عاماً — المندوب يقرأ تفاصيله عبر courierId
         t.delete(db.doc(`orderBoard/${orderId}`));
@@ -1454,8 +1588,8 @@ export const respondToCourierInvite = onCall(
         notify: accept
           ? {
               userId: orderData.userId,
-              title: 'تم قبول طلبك!',
-              body: `شوفيرك الخاص سيتابع طلبك حتى التسليم.`,
+              title: 'تم إسناد مندوب لطلبك 🛵',
+              body: 'المندوب في طريقه إلى المطعم لاستلام طلبك.',
             }
           : null,
       };
@@ -1463,7 +1597,7 @@ export const respondToCourierInvite = onCall(
 
     if (result.notify) {
       await notifyOnce(
-        `${orderId}_courier_accepted`,
+        `${orderId}_Assigned`,
         result.notify.userId,
         result.notify.title,
         result.notify.body,
@@ -2028,6 +2162,7 @@ async function buildDailyReport(dateKey: string) {
 
   let deliveredCount = 0;
   let cancelledCount = 0;
+  let rejectedCount = 0;
   let activeCount = 0;
   let gmv = 0;
   let foodNet = 0;
@@ -2047,6 +2182,7 @@ async function buildDailyReport(dateKey: string) {
     const o = docSnap.data();
     byStatus[o.status] = (byStatus[o.status] || 0) + 1;
     if (o.status === "Cancelled") cancelledCount++;
+    else if (o.status === "Rejected") rejectedCount++;
     else if (!["Delivered"].includes(o.status)) activeCount++;
   });
 
@@ -2096,6 +2232,7 @@ async function buildDailyReport(dateKey: string) {
     ordersCreated: created.docs.length,
     deliveredCount,
     cancelledCount,
+    rejectedCount,
     activeCount,
     // أرقام مالية (حسب التسليم)
     gmv: round2(gmv),

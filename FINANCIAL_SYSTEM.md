@@ -20,6 +20,14 @@ cashVariance      = collected - orderTotal
 `commissionPercent` من `restaurantSettings/{id}`، وإلا `platformSettings/finance.defaultCommissionPercent`
 مع fallback مؤقت لحقل قديم حتى يُشغَّل الترحيل.
 
+## الإلغاء والرفض والاسترداد
+- `Rejected` (رفض المطعم) و`Cancelled` قبل التسليم: لا قيد مالي، لا محفظة، ولا
+  «استرداد» وهمي — الدفع نقدي عند التسليم ولم يُحصَّل شيء.
+- بعد `Delivered`: لا إلغاء ولا استرداد تلقائي؛ أي تصحيح مالي يحتاج قيداً
+  يدوياً موثقاً (غير مبني بعد).
+- الإلغاء مسموح حسب المرحلة فقط (الزبون حتى `Accepted`، المطعم حتى `Assigned`،
+  الأدمن لأي حالة غير منتهية) ويُحرَّر كود الخصم المستخدم.
+
 ## التسويات
 - تسوية المندوب: `amountExpected = cashDueToAdmin`، `amountReceived` فعلي،
   `shortageCarried` يُرحَّل كدين، `overageCredit` يُضاف كرصيد.
@@ -32,6 +40,7 @@ cashVariance      = collected - orderTotal
 - `ordersCreated` حسب `createdAt`.
 - `deliveredCount` وGMV/العمولة/المطاعم/المناديب/الكاش حسب `deliveredAt`.
 - `cashShortfall` و`cashDueToAdmin`.
+- `cancelledCount` و`rejectedCount` منفصلان؛ لا يدخل أي منهما في GMV.
 - Pagination بسقف 20 ألف مستند و`complete=false` بدل الكذب.
 - إعادة البناء تستخدم `set` كامل ولا تُكرر الأثر.
 

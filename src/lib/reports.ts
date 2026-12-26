@@ -8,6 +8,7 @@ export interface DailyReport {
   ordersCount: number;
   deliveredCount: number;
   cancelledCount: number;
+  rejectedCount?: number;
   activeCount: number;
   grossSales: number;
   foodNet: number;

@@ -6,9 +6,12 @@ const ALL_STATUSES: OrderStatus[] = [
   "Scheduled",
   "Pending",
   "Accepted",
+  "Rejected",
   "Preparing",
   "Ready",
-  "OutForDelivery",
+  "Assigned",
+  "PickedUp",
+  "OnTheWay",
   "Delivered",
   "Cancelled",
 ];

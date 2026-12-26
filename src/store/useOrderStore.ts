@@ -188,7 +188,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       set((state) => ({
         orders: state.orders.map((o) =>
           o.id === orderId
-            ? { ...o, status: "OutForDelivery" as OrderStatus }
+            ? { ...o, status: "Assigned" as OrderStatus }
             : o,
         ),
       }));
@@ -202,7 +202,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       set((state) => ({
         orders: state.orders.map((o) =>
           o.id === orderId
-            ? { ...o, courierId: driverId, status: "OutForDelivery" as OrderStatus }
+            ? { ...o, courierId: driverId, status: "Assigned" as OrderStatus }
             : o,
         ),
       }));

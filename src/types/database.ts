@@ -202,22 +202,39 @@ export type OrderStatus =
   | "Scheduled"
   | "Pending"
   | "Accepted"
+  | "Rejected"
   | "Preparing"
   | "Ready"
-  | "OutForDelivery"
+  | "Assigned"
+  | "PickedUp"
+  | "OnTheWay"
   | "Delivered"
   | "Cancelled";
 
+/**
+ * آلة الحالة الرسمية (11 حالة + Scheduled). الخادم هو من يفرضها؛
+ * هذه النسخة للواجهة فقط (إخفاء الأزرار غير القانونية، وليست أماناً).
+ * "OutForDelivery" حالة قديمة تُقرأ وتُطبَّع إلى "OnTheWay".
+ */
 export const STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  Scheduled: ["Pending", "Cancelled"], // Pending يُحرَّر آلياً من الخادم
-  Pending: ["Accepted", "Cancelled"],
+  Scheduled: ["Pending", "Cancelled"],
+  Pending: ["Accepted", "Rejected", "Cancelled"],
   Accepted: ["Preparing", "Cancelled"],
-  Preparing: ["Ready", "Cancelled"], // ✅ المطعم يمكنه الإلغاء حتى مرحلة Ready
-  Ready: ["OutForDelivery"], // ✅ المطعم فقط يلغي قبل Ready
-  OutForDelivery: ["Delivered"], // ✅ السائق لا يستطيع الإلغاء
+  Rejected: [],
+  Preparing: ["Ready", "Cancelled"],
+  Ready: ["Assigned", "Cancelled"],
+  Assigned: ["PickedUp", "Cancelled"],
+  PickedUp: ["OnTheWay", "Delivered", "Cancelled"],
+  OnTheWay: ["Delivered", "Cancelled"],
   Delivered: [],
   Cancelled: [],
 };
+
+/** تطبيع الحالات القديمة المقروءة من Firestore (OutForDelivery → OnTheWay). */
+export function normalizeOrderStatus(status: unknown): OrderStatus {
+  if (status === "OutForDelivery") return "OnTheWay";
+  return (typeof status === "string" ? status : "Pending") as OrderStatus;
+}
 
 // ✅ إضافة selectedAddons و addonsPrice للواجهة لتطابق ما يحفظه السيرفر
 /** ✅ بطاقة الطلب المتاح للمندوب — بلا أي بيانات شخصية للزبون */

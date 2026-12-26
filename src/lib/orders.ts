@@ -99,10 +99,11 @@ export async function updateOrderStatus(orderId: string, newStatus: OrderStatus)
 
 export async function claimOrder(orderId: string): Promise<{ ok: boolean; message: string }> {
   try {
-    // ✅ ربط السائق بالطلب عند تغيير الحالة إلى OutForDelivery
+    // ✅ الاستلام من البطاقة العامة = إسناد (Assigned)، لا استلام الطعام.
+    //    المندوب يؤكد الاستلام الحقيقي من المطعم بخطوة PickedUp.
     const updateOrderStatusFn = httpsCallable<UpdateOrderStatusPayload, UpdateOrderStatusResponse>(functionsRegional, "updateOrderStatus");
-    await updateOrderStatusFn({ orderId, newStatus: "OutForDelivery" });
-    return { ok: true, message: "تم استلام الطلب" };
+    await updateOrderStatusFn({ orderId, newStatus: "Assigned" });
+    return { ok: true, message: "تم إسناد الطلب إليك — توجه للمطعم" };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "فشل الاستلام") };
   }
@@ -110,7 +111,7 @@ export async function claimOrder(orderId: string): Promise<{ ok: boolean; messag
 
 export async function assignDriverToOrder(orderId: string, driverId: string): Promise<{ ok: boolean; message?: string }> {
   try {
-    await updateOrderStatusFn({ orderId, newStatus: "OutForDelivery", targetDriverId: driverId });
+    await updateOrderStatusFn({ orderId, newStatus: "Assigned", targetDriverId: driverId });
     return { ok: true };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "فشل إسناد المندوب") };

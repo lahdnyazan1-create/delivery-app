@@ -28,8 +28,13 @@ Firebase Auth + Firestore + Storage + FCM + Cloud Functions v2 في
 - الكتابة المالية من الدوال فقط.
 
 ## قرارات
-- `OutForDelivery` تمثل «استلم المندوب وانطلق»؛ لا نضيف Assigned/PickedUp/OnTheWay
-  كحالات مكررة حالياً، والانتقال محكوم بـ `validTransitions`.
+- آلة الحالة الرسمية: `Scheduled → Pending → Accepted → Preparing → Ready →
+  Assigned → PickedUp → OnTheWay → Delivered` مع `Rejected`/`Cancelled` نهائيتين.
+  `Assigned` = أُسند مندوب (لم يستلم الطعام)، `PickedUp` = استلم من المطعم،
+  `OnTheWay` = انطلق للعميل. `OutForDelivery` حالة قديمة تُطبَّع للقراءة إلى
+  `OnTheWay` ولا تُكتب من الكود الجديد.
+- كل انتقال يُفرض في `validTransitions` داخل معاملة، ويُسجَّل في `statusHistory`
+  مع الفاعل والسبب، ويُرسل إشعاراً واحداً idempotentاً.
 - `deliveredAt` هو تاريخ الاعتراف بالمال؛ `createdAt` لتاريخ الطلب.
 - `restaurantSettings` تفصل العمولة عن المستند العام.
 - Idempotency عبر مفتاح عميل ثابت + قيد `idempotencyKeys` (TTL) أو مستند

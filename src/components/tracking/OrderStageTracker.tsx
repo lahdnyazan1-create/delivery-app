@@ -41,9 +41,21 @@ const STAGES: {
     icon: "📦",
   },
   {
-    status: "OutForDelivery",
+    status: "Assigned",
+    titleAr: "أُسند مندوب لطلبك",
+    titleEn: "Courier Assigned",
+    icon: "🧑‍✈️",
+  },
+  {
+    status: "PickedUp",
+    titleAr: "المندوب استلم طلبك",
+    titleEn: "Picked Up",
+    icon: "🛍️",
+  },
+  {
+    status: "OnTheWay",
     titleAr: "السائق في الطريق إليك",
-    titleEn: "OutForDelivery",
+    titleEn: "On The Way",
     icon: "🛵",
   },
   {
@@ -87,6 +99,27 @@ function ScooterCartoon() {
   );
 }
 
+function RejectedView() {
+  return (
+    <motion.div
+      className="glass overflow-hidden rounded-3xl p-5 text-center"
+      dir="rtl"
+      initial={{ opacity: 0, scale: 0.95 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={{ type: "spring", stiffness: 300, damping: 24 }}
+    >
+      <div className="mb-3 text-6xl">🙏</div>
+      <h2 className="text-xl font-extrabold text-primary">اعتذر المطعم عن طلبك</h2>
+      <p className="mt-1 text-sm text-foreground-muted">
+        لم يتمكن المطعم من قبول الطلب هذه المرة. لم يُخصم منك أي مبلغ نقدي.
+      </p>
+      <p className="mt-3 text-xs text-foreground-muted">
+        جرّب مطعماً آخر أو أعد المحاولة لاحقاً.
+      </p>
+    </motion.div>
+  );
+}
+
 function CancelledView() {
   return (
     <motion.div
@@ -119,6 +152,9 @@ export function OrderStageTracker({ status, scheduledFor }: OrderStageTrackerPro
   if (status === "Cancelled") {
     return <CancelledView />;
   }
+  if (status === "Rejected") {
+    return <RejectedView />;
+  }
 
   // ✅ الطلب المجدول لا يبدأ مراحل المطبخ بعد — لا نعرضه كأنه Pending.
   if (status === "Scheduled") {
@@ -142,8 +178,6 @@ export function OrderStageTracker({ status, scheduledFor }: OrderStageTrackerPro
     0,
     STAGES.findIndex((s) => s.status === status),
   );
-  const progress = activeIndex / (STAGES.length - 1);
-
   return (
     <div className="glass overflow-hidden rounded-3xl p-5" dir="rtl">
       <p className="text-xs font-semibold uppercase tracking-wider text-foreground-muted">
@@ -156,7 +190,7 @@ export function OrderStageTracker({ status, scheduledFor }: OrderStageTrackerPro
         {STAGES[activeIndex]?.titleEn}
       </p>
 
-      {status === "OutForDelivery" && <ScooterCartoon />}
+      {(status === "OnTheWay" || status === "PickedUp") && <ScooterCartoon />}
       {status === "Delivered" && (
         <motion.div
           className="mt-4 text-center text-5xl"
@@ -169,14 +203,7 @@ export function OrderStageTracker({ status, scheduledFor }: OrderStageTrackerPro
       )}
 
       <div className="relative mt-6 mb-2 px-1">
-        <div className="absolute top-4 right-4 left-4 h-1 rounded-full bg-foreground/10" />
-        <motion.div
-          className="absolute top-4 right-4 h-1 rounded-full bg-gradient-to-l from-accent to-accent-soft"
-          initial={false}
-          animate={{ width: `${progress * 100}%` }}
-          transition={{ type: "spring", stiffness: 180, damping: 24 }}
-        />
-        <ul className="relative grid grid-cols-6 gap-1">
+        <ul className="relative grid grid-cols-4 gap-x-2 gap-y-4 sm:grid-cols-8">
           {STAGES.map((stage, i) => {
             const done = i <= activeIndex;
             const current = i === activeIndex;

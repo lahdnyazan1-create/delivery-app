@@ -15,7 +15,7 @@ export function statusBadgeClass(status: OrderStatus) {
   if (status === "Delivered") {
     return "bg-accent/10 text-accent border border-accent/20";
   }
-  if (status === "Cancelled") {
+  if (status === "Cancelled" || status === "Rejected") {
     return "bg-danger/10 text-danger border border-danger/20";
   }
   return "bg-primary/10 text-primary border border-primary/20";
