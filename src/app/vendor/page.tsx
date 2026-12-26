@@ -10,7 +10,7 @@ import { useToastStore } from "@/store/useToastStore";
 import { requestCourierForOrder } from "@/lib/orders";
 import { playSound, triggerHaptic } from "@/lib/sound-haptics";
 import { STATUS_LABELS_AR } from "@/constants/orderStatuses";
-import { subscribeRestaurantOrders } from "@/lib/firestore";
+import { subscribeRestaurantOrders, setRestaurantAcceptingOrders } from "@/lib/firestore";
 import { formatPrice } from "@/constants/currency";
 import { MenuManager } from "@/components/vendor/MenuManager";
 import { VendorFinance } from "@/components/vendor/VendorFinance";
@@ -18,7 +18,7 @@ import type { Order, OrderStatus } from "@/types/database";
 
 function VendorDashboardContent() {
   const router = useRouter();
-  const { user, logoutUser, restaurants, updateOrderStatus, toggleRestaurantActive } = useAppStore();
+  const { user, logoutUser, restaurants, updateOrderStatus } = useAppStore();
 
   const myRestaurant = useMemo(() => restaurants.find((r) => r.ownerId === user?.uid), [restaurants, user]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -73,12 +73,15 @@ function VendorDashboardContent() {
     prevPendingRef.current = pendingCount;
   }, [pendingCount]);
 
-  // ✅ تفعيل/تعطيل المطعم — كان الخطأ يُبلَع بصمت (كتابة مباشرة بلا معالجة)
-  const handleToggleActive = async () => {
+  // ✅ إيقاف/استئناف استقبال الطلبات — لا يُخفي المطعم من قائمة الزبائن
+  const isAccepting = myRestaurant?.active === true && myRestaurant?.acceptingOrders !== false;
+  const handleToggleAccepting = async () => {
     if (!myRestaurant) return;
     try {
-      await toggleRestaurantActive(myRestaurant.id);
-      useToastStore.getState().success(myRestaurant.active ? "تم إغلاق المطعم مؤقتاً" : "المطعم مفتوح الآن 🎉");
+      await setRestaurantAcceptingOrders(myRestaurant.id, !isAccepting);
+      useToastStore.getState().success(
+        isAccepting ? "تم إيقاف استقبال الطلبات مؤقتاً" : "المطعم يستقبل الطلبات الآن 🎉",
+      );
     } catch (error: any) {
       useToastStore.getState().error(
         error?.code === "permission-denied"
@@ -119,16 +122,23 @@ function VendorDashboardContent() {
           </div>
           <div>
             <h1 className="text-lg font-extrabold">{myRestaurant.name}</h1>
-            <p className="text-xs text-foreground-muted">{myRestaurant.active ? "المطعم مفتوح" : "المطعم مغلق"}</p>
+            <p className="text-xs text-foreground-muted">
+              {!myRestaurant.active
+                ? "مغلق من الإدارة"
+                : isAccepting
+                  ? "يستقبل الطلبات"
+                  : "موقوف مؤقتاً — لا يستقبل طلبات"}
+            </p>
           </div>
         </div>
         <div className="flex gap-2">
           {/* ✅ زر إغلاق/فتح المطعم */}
           <button
             type="button"
-            onClick={handleToggleActive}
-            className={`no-select touch-target glass flex size-11 items-center justify-center rounded-xl ${myRestaurant.active ? "text-danger" : "text-accent"}`}
-            title={myRestaurant.active ? "إغلاق المطعم" : "فتح المطعم"}
+            onClick={handleToggleAccepting}
+            disabled={!myRestaurant.active}
+            className={`no-select touch-target glass flex size-11 items-center justify-center rounded-xl disabled:opacity-40 ${isAccepting ? "text-danger" : "text-accent"}`}
+            title={isAccepting ? "إيقاف استقبال الطلبات" : "استئناف استقبال الطلبات"}
           >
             <Power className="size-5" />
           </button>

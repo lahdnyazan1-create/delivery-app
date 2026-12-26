@@ -61,7 +61,7 @@ export interface Restaurant {
   ratingCount?: number;
   /** @deprecated استُبدل بـ zone.deliveryFee */
   deliveryFee: number;
-  /** ✅ نسبة عمولة المنصة من صافي قيمة الطعام (0-100) — قابلة للتعديل لكل مطعم */
+  /** @deprecated في restaurantSettings — للتوافق مع بيانات قديمة فقط */
   commissionPercent?: number;
   etaMinutes: number;
   coverGradient?: string;
@@ -71,6 +71,8 @@ export interface Restaurant {
   promoTag?: string | null;
   address?: string;
   active: boolean;
+  /** ✅ ظاهر للزبائن لكنه أوقف استقبال الطلبات مؤقتاً */
+  acceptingOrders?: boolean;
   createdAt?: number;
   updatedAt?: number;
 }

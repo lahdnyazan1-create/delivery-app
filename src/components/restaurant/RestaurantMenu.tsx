@@ -174,9 +174,11 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
             <h1 className="text-2xl font-extrabold text-foreground">
               {restaurant.name}
             </h1>
-            {!restaurant.active && (
+            {(!restaurant.active || restaurant.acceptingOrders === false) && (
               <p className="mt-2 rounded-xl bg-primary/15 px-3 py-2 text-sm font-bold text-primary">
-                هذا المطعم مغلق حالياً
+                {!restaurant.active
+                  ? "هذا المطعم مغلق حالياً"
+                  : "المطعم أوقف استقبال الطلبات مؤقتاً — تستطيع تصفح القائمة الآن"}
               </p>
             )}
             <p className="mt-1 text-sm text-foreground-muted">

@@ -262,6 +262,9 @@ export const placeOrder = onCall<PlaceOrderInput>(
       const restaurantRef = db.doc(`restaurants/${restaurantId}`);
       const restaurantSnap = await t.get(restaurantRef);
       if (!restaurantSnap.exists || restaurantSnap.data()?.active !== true) throw new HttpsError("failed-precondition", "المطعم غير متاح حالياً");
+      if (restaurantSnap.data()?.acceptingOrders === false) {
+        throw new HttpsError("failed-precondition", "المطعم أوقف استقبال الطلبات مؤقتاً — جرّب لاحقاً");
+      }
       const restaurant = restaurantSnap.data()!;
 
       const zoneRef = db.doc(`zones/${zoneId}`);

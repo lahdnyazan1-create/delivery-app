@@ -328,6 +328,17 @@ export const toggleRestaurantActive = async (
   await updateDoc(ref, { active });
 };
 
+/** ✅ إيقاف/استئناف استقبال الطلبات دون إخفاء المطعم من القائمة */
+export const setRestaurantAcceptingOrders = async (
+  restaurantId: string,
+  acceptingOrders: boolean,
+) => {
+  await updateDoc(doc(db, "restaurants", restaurantId), {
+    acceptingOrders,
+    updatedAt: serverTimestamp(),
+  });
+};
+
 /** ✅ عمولة المطعم في مستند خاص (غير مقروء للعامة) */
 export const setRestaurantCommission = async (
   restaurantId: string,

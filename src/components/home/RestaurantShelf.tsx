@@ -63,6 +63,11 @@ export function RestaurantShelf({
                         className="object-cover transition-transform duration-500 hover:scale-110"
                       />
                     )}
+                    {restaurant.acceptingOrders === false && (
+                      <span className="absolute inset-0 flex items-center justify-center bg-background/65 text-xs font-extrabold text-foreground backdrop-blur-[1px]">
+                        موقوف مؤقتاً
+                      </span>
+                    )}
                     {restaurant.promoTag && (
                       <span className="absolute right-2 top-2 rounded-full bg-primary px-2 py-1 text-[10px] font-bold text-white shadow-[var(--shadow-glow)]">
                         {restaurant.promoTag}

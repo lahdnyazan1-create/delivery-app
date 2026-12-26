@@ -74,7 +74,7 @@ service cloud.firestore {
       // ✅ مالك المطعم يمكنه فتح/إغلاق مطعمه (active فقط)
       allow update: if isAdmin()
         || (isRestaurantOwner(restaurantId)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'updatedAt']));
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'acceptingOrders', 'updatedAt']));
       allow delete: if isAdmin();
     }
     // ✅ المطعم يدير قائمته بنفسه: إضافة/تعديل/حذف أطباق مطعمه فقط،
