@@ -3,10 +3,11 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BarChart3, Loader2, RefreshCw } from "lucide-react";
+import { BarChart3, Download, Loader2, RefreshCw } from "lucide-react";
 import { useToastStore } from "@/store/useToastStore";
 import { fetchDailyReports, generateReport, type DailyReport } from "@/lib/reports";
 import { formatPrice } from "@/constants/currency";
+import { downloadCsv, stampForFilename } from "@/lib/csv";
 
 function dayLabel(key: string) {
   try {
@@ -66,6 +67,40 @@ export function ReportsTab() {
     [last30],
   );
 
+  const exportCsv = () => {
+    if (reports.length === 0) {
+      useToastStore.getState().error("لا توجد تقارير للتصدير");
+      return;
+    }
+    const rows: (string | number)[][] = [
+      [
+        "التاريخ", "طلبات", "مسلّم", "ملغي", "مرفوض", "نشط", "GMV",
+        "صافي الطعام", "توصيل", "خصومات", "عمولة المنصة", "صافي المطاعم",
+        "أرباح المناديب", "كاش محصّل", "كاش مستحق للإدارة", "نقص كاش", "مكتمل",
+      ],
+      ...reports.map((r) => [
+        r.dateKey,
+        r.ordersCount,
+        r.deliveredCount,
+        r.cancelledCount,
+        r.rejectedCount || 0,
+        r.activeCount,
+        r.grossSales || 0,
+        r.foodNet || 0,
+        r.deliveryFees || 0,
+        r.discounts || 0,
+        r.platformCommission || 0,
+        r.restaurantNet || 0,
+        r.driverEarnings || 0,
+        r.cashCollected || 0,
+        r.cashDueToAdmin || 0,
+        r.cashShortfall || 0,
+        r.complete === false ? "لا" : "نعم",
+      ]),
+    ];
+    downloadCsv(`daghri-daily-reports-${stampForFilename()}.csv`, rows);
+  };
+
   const generate = async () => {
     setBusy(true);
     try {
@@ -90,6 +125,16 @@ export function ReportsTab() {
             تُبنى تلقائياً 00:10 بتوقيت فلسطين — مجاميع فقط، بلا أسماء أو هواتف.
           </p>
         </div>
+        <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={exportCsv}
+          disabled={loading || reports.length === 0}
+          className="flex items-center gap-2 rounded-xl border border-glass-border bg-secondary px-3 py-2.5 text-xs font-bold text-foreground disabled:opacity-50"
+          title="تصدير التقارير المعروضة إلى CSV (متوافق مع Excel)"
+        >
+          <Download className="size-4" /> CSV
+        </button>
         <button
           type="button"
           onClick={generate}
@@ -99,6 +144,7 @@ export function ReportsTab() {
           {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
           توليد تقرير الأمس
         </button>
+        </div>
       </div>
 
       {loading ? (

@@ -7,6 +7,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { doc, getDoc } from "firebase/firestore";
+import { Download } from "lucide-react";
 import { db } from "@/lib/firebase";
 import {
   fetchDriverWallets,
@@ -23,6 +24,7 @@ import {
   settleRestaurantPayable,
 } from "@/lib/orders";
 import { useToastStore } from "@/store/useToastStore";
+import { downloadCsv, stampForFilename } from "@/lib/csv";
 
 interface LedgerEntry {
   id: string;
@@ -127,6 +129,60 @@ export function FinanceTab() {
     }
   };
 
+  const exportSettlementsCsv = () => {
+    if (settlements.length === 0) {
+      useToastStore.getState().error("لا توجد تسويات للتصدير");
+      return;
+    }
+    const driverName = (id: string) =>
+      drivers.find((d) => d.id === id)?.name || id;
+    const rows: (string | number)[][] = [
+      [
+        "معرّف التسوية", "المندوب", "المطلوب", "المستلم", "الفرق",
+        "عجز مرحّل", "رصيد زائد", "عدد الطلبات", "التاريخ", "ملاحظات",
+      ],
+      ...settlements.map((s) => [
+        s.id,
+        driverName(s.driverId),
+        s.amountExpected,
+        s.amountReceived,
+        s.difference,
+        s.shortageCarried,
+        s.overageCredit,
+        s.ordersCount,
+        s.createdAt ? new Date(s.createdAt).toISOString() : "",
+        s.notes || "",
+      ]),
+    ];
+    downloadCsv(`daghri-driver-settlements-${stampForFilename()}.csv`, rows);
+  };
+
+  const exportLedgerCsv = () => {
+    if (ledger.length === 0) {
+      useToastStore.getState().error("لا توجد حركات للتصدير");
+      return;
+    }
+    const rows: (string | number)[][] = [
+      [
+        "معرّف الحركة", "الطلب", "المطعم", "قيمة الطلب", "المحصّل",
+        "عمولة المنصة", "صافي المطعم", "أرباح المندوب", "كاش للإدارة", "التاريخ",
+      ],
+      ...ledger.map((l) => [
+        l.id,
+        l.orderId,
+        l.restaurantName || "",
+        l.orderTotal,
+        l.customerPaid,
+        l.platformCommission,
+        l.restaurantPayable,
+        l.courierEarning,
+        l.courierCashDueToAdmin,
+        l.createdAt ? new Date(l.createdAt).toISOString() : "",
+      ]),
+    ];
+    downloadCsv(`daghri-ledger-${stampForFilename()}.csv`, rows);
+  };
+
   const handleMigrateCommissions = async () => {
     const ok = await useToastStore.getState().confirm({
       title: "ترحيل عمولات المطاعم؟",
@@ -189,6 +245,24 @@ export function FinanceTab() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={exportLedgerCsv}
+            disabled={ledger.length === 0}
+            className="flex items-center gap-1 rounded-lg border border-glass-border bg-secondary px-3 py-1.5 text-xs font-bold text-foreground disabled:opacity-50"
+            title="تصدير دفتر الحركات CSV"
+          >
+            <Download className="size-3.5" /> دفتر الحركات
+          </button>
+          <button
+            type="button"
+            onClick={exportSettlementsCsv}
+            disabled={settlements.length === 0}
+            className="flex items-center gap-1 rounded-lg border border-glass-border bg-secondary px-3 py-1.5 text-xs font-bold text-foreground disabled:opacity-50"
+            title="تصدير تسويات المناديب CSV"
+          >
+            <Download className="size-3.5" /> التسويات
+          </button>
           <button
             type="button"
             onClick={handleMigrateCommissions}
