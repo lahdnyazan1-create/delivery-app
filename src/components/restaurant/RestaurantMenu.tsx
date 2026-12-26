@@ -18,7 +18,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { isWithinOpeningHours } from "@/lib/openingHours";
-import { ArrowLeft, Clock, Star } from "lucide-react";
+import { ArrowLeft, Clock, Heart, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { LivingCard } from "@/components/menu/LivingCard";
@@ -28,6 +28,7 @@ import { RestaurantRatings } from "@/components/restaurant/RestaurantRatings";
 import type { Dish, Restaurant } from "@/types/database";
 import { useAppStore } from "@/store/useAppStore";
 import { fetchDishesForRestaurant } from "@/lib/firestore";
+import { useToastStore } from "@/store/useToastStore";
 
 type RestaurantMenuProps = {
   id: string;
@@ -38,7 +39,13 @@ type RestaurantMenuProps = {
 export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [] }: RestaurantMenuProps) {
   const router = useRouter();
 
-  const { getRestaurant, getDishesByRestaurant } = useAppStore();
+  const {
+    getRestaurant,
+    getDishesByRestaurant,
+    user,
+    isAuthenticated,
+    toggleFavoriteRestaurant,
+  } = useAppStore();
 
   // ✅ حالة لفتح وإغلاق نافذة تفاصيل المنتج
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
@@ -172,9 +179,34 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
             >
               {restaurant.name.slice(0, 1)}
             </div>
-            <h1 className="text-2xl font-extrabold text-foreground">
-              {restaurant.name}
-            </h1>
+            <div className="flex items-start justify-between gap-3">
+              <h1 className="text-2xl font-extrabold text-foreground">
+                {restaurant.name}
+              </h1>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!isAuthenticated) {
+                    useToastStore.getState().info("سجّل الدخول لحفظ المطعم في المفضلة");
+                    return;
+                  }
+                  const r = await toggleFavoriteRestaurant(restaurant.id);
+                  if (!r.ok) useToastStore.getState().error(r.message || "تعذّر التحديث");
+                }}
+                className={`flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground/5 ${
+                  user?.favoriteRestaurants?.includes(restaurant.id)
+                    ? "text-primary"
+                    : "text-foreground-muted"
+                }`}
+                aria-label="المفضلة"
+              >
+                <Heart
+                  className={`size-5 ${
+                    user?.favoriteRestaurants?.includes(restaurant.id) ? "fill-current" : ""
+                  }`}
+                />
+              </button>
+            </div>
             {(!restaurant.active ||
               restaurant.acceptingOrders === false ||
               !isWithinOpeningHours(restaurant.openingHours)) && (

@@ -10,10 +10,12 @@
 
 import Link from "next/link";
 import Image from "next/image";
-import { Clock, Star } from "lucide-react";
+import { Clock, Heart, Star } from "lucide-react";
 import { motion } from "framer-motion";
 import type { Restaurant } from "@/types/database";
 import { isWithinOpeningHours } from "@/lib/openingHours";
+import { useAppStore } from "@/store/useAppStore";
+import { useToastStore } from "@/store/useToastStore";
 
 type RestaurantShelfProps = {
   title: string;
@@ -26,7 +28,17 @@ export function RestaurantShelf({
   restaurants,
   emptyHint,
 }: RestaurantShelfProps) {
+  const { user, isAuthenticated, toggleFavoriteRestaurant } = useAppStore();
   if (restaurants.length === 0 && !emptyHint) return null;
+
+  const toggleFavorite = async (id: string) => {
+    if (!isAuthenticated) {
+      useToastStore.getState().info("سجّل الدخول لحفظ المفضلة");
+      return;
+    }
+    const result = await toggleFavoriteRestaurant(id);
+    if (!result.ok) useToastStore.getState().error(result.message || "تعذّر التحديث");
+  };
 
   return (
     <section>
@@ -44,7 +56,7 @@ export function RestaurantShelf({
                 initial={{ opacity: 0, x: 20 }}
                 animate={{ opacity: 1, x: 0 }}
                 transition={{ delay: i * 0.05, type: "spring", stiffness: 300, damping: 26 }}
-                className="w-48 shrink-0"
+                className="relative w-48 shrink-0"
               >
                 <Link
                   href={`/restaurant/${restaurant.id}`}
@@ -95,6 +107,26 @@ export function RestaurantShelf({
                     </div>
                   </div>
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => toggleFavorite(restaurant.id)}
+                  className={`absolute left-2 top-2 flex size-8 items-center justify-center rounded-full bg-background/80 backdrop-blur transition ${
+                    user?.favoriteRestaurants?.includes(restaurant.id)
+                      ? "text-primary"
+                      : "text-foreground-muted"
+                  }`}
+                  aria-label={
+                    user?.favoriteRestaurants?.includes(restaurant.id)
+                      ? "إزالة من المفضلة"
+                      : "إضافة إلى المفضلة"
+                  }
+                >
+                  <Heart
+                    className={`size-4 ${
+                      user?.favoriteRestaurants?.includes(restaurant.id) ? "fill-current" : ""
+                    }`}
+                  />
+                </button>
               </motion.li>
             ))}
           </ul>

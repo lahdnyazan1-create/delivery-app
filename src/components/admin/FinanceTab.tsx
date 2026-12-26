@@ -17,7 +17,11 @@ import {
 import { useAppStore } from "@/store/useAppStore";
 import { formatPrice } from "@/constants/currency";
 import type { DriverWallet, Settlement } from "@/types/database";
-import { settleRestaurantPayable } from "@/lib/orders";
+import {
+  migrateRestaurantCommissions,
+  newOperationId,
+  settleRestaurantPayable,
+} from "@/lib/orders";
 import { useToastStore } from "@/store/useToastStore";
 
 interface LedgerEntry {
@@ -50,6 +54,9 @@ export function FinanceTab() {
   const [error, setError] = useState<string | null>(null);
   const [payoutAmounts, setPayoutAmounts] = useState<Record<string, string>>({});
   const [payoutBusy, setPayoutBusy] = useState<string | null>(null);
+  // ✅ معرّف صرف ثابت لكل مطعم — إعادة المحاولة لا تصرف مرتين
+  const [payoutOps, setPayoutOps] = useState<Record<string, string>>({});
+  const [migrating, setMigrating] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -95,15 +102,51 @@ export function FinanceTab() {
       confirmText: "تأكيد الصرف",
     });
     if (!ok) return;
+    const operationId = payoutOps[restaurantId] || newOperationId();
+    if (!payoutOps[restaurantId]) {
+      setPayoutOps((prev) => ({ ...prev, [restaurantId]: operationId }));
+    }
     setPayoutBusy(restaurantId);
-    const result = await settleRestaurantPayable(restaurantId, amount);
+    const result = await settleRestaurantPayable(
+      restaurantId,
+      amount,
+      undefined,
+      operationId,
+    );
     setPayoutBusy(null);
     if (!result.ok) {
       useToastStore.getState().error(result.message || "فشل الصرف");
     } else {
       useToastStore.getState().success("تم تسجيل صرف المستحقات");
+      setPayoutOps((prev) => {
+        const next = { ...prev };
+        delete next[restaurantId];
+        return next;
+      });
       await load();
     }
+  };
+
+  const handleMigrateCommissions = async () => {
+    const ok = await useToastStore.getState().confirm({
+      title: "ترحيل عمولات المطاعم؟",
+      message:
+        "ينقل commissionPercent من مستند المطعم العام إلى restaurantSettings الخاصة ثم يحذف الحقل العام. آمن للتشغيل أكثر من مرة.",
+      confirmText: "بدء الترحيل",
+    });
+    if (!ok) return;
+    setMigrating(true);
+    const result = await migrateRestaurantCommissions(false);
+    setMigrating(false);
+    if (!result.ok) {
+      useToastStore.getState().error(result.message);
+      return;
+    }
+    const r = result.result;
+    useToastStore.getState().success(
+      `تم فحص ${r.scanned} مطعماً — نُقل ${r.pendingMigration}، حُذف الحقل العام من ${r.publicFieldsRemoved}`,
+    );
+    await load();
   };
 
   const totals = useMemo(() => {
@@ -145,14 +188,24 @@ export function FinanceTab() {
             تقديرات من المتصفح.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={load}
-          disabled={loading}
-          className="rounded-lg bg-secondary px-3 py-1.5 text-xs font-bold text-foreground-muted disabled:opacity-50"
-        >
-          {loading ? "جارٍ التحديث…" : "تحديث"}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={handleMigrateCommissions}
+            disabled={migrating}
+            className="rounded-lg border border-glass-border bg-secondary px-3 py-1.5 text-xs font-bold text-foreground-muted disabled:opacity-50"
+          >
+            {migrating ? "جارٍ الترحيل…" : "ترحيل العمولات القديمة"}
+          </button>
+          <button
+            type="button"
+            onClick={load}
+            disabled={loading}
+            className="rounded-lg bg-secondary px-3 py-1.5 text-xs font-bold text-foreground-muted disabled:opacity-50"
+          >
+            {loading ? "جارٍ التحديث…" : "تحديث"}
+          </button>
+        </div>
       </div>
 
       {error && (

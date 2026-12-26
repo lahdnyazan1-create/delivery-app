@@ -58,6 +58,13 @@ const MAX_QUANTITY_PER_ITEM = 50;
 const MAX_ITEMS_PER_ORDER = 50;
 const MAX_TEXT = 500;
 
+// ✅ إنفاذ App Check اختياري وقت النشر: لا يُفعَّل افتراضياً حتى لا يُعطّل
+//    مستخدمين حقيقيين قبل تسجيل تطبيق الويب ومراقبة نسبة الرموز الصالحة.
+//    النشر: ENFORCE_APP_CHECK=true firebase deploy --only functions
+const appCheckOpts = process.env.ENFORCE_APP_CHECK === "true"
+  ? { enforceAppCheck: true }
+  : {};
+
 const round2 = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100) / 100;
 const clampPercent = (n: unknown) => Math.min(100, Math.max(0, Number(n) || 0));
 
@@ -167,7 +174,7 @@ function isValidCoordinate(lat: number | null | undefined, lng: number | null | 
 }
 
 export const placeOrder = onCall<PlaceOrderInput>(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -294,9 +301,16 @@ export const placeOrder = onCall<PlaceOrderInput>(
       let subtotal = 0;
 
       for (const item of items) {
+        if (!item || typeof item.dishId !== "string" || !item.dishId) {
+          throw new HttpsError("invalid-argument", "بند طلب غير صالح");
+        }
+        const rawQuantity = Number(item.quantity);
+        const quantity = Math.floor(rawQuantity);
+        if (!Number.isFinite(rawQuantity) || quantity < 1) {
+          throw new HttpsError("invalid-argument", "كمية البند غير صالحة");
+        }
         const dish = dishMap.get(item.dishId);
-        const quantity = Math.max(1, Math.floor(Number(item.quantity) || 0));
-        
+
         // ✅ التحقق من عدم تجاوز الحد الأقصى للكمية
         if (quantity > MAX_QUANTITY_PER_ITEM) {
           throw new HttpsError("invalid-argument", `الكمية القصوى المسموحة لكل صنف هي ${MAX_QUANTITY_PER_ITEM}`);
@@ -331,9 +345,22 @@ export const placeOrder = onCall<PlaceOrderInput>(
             });
           }
         }
+        // ✅ سعر الطبق من Firestore وليس من العميل + التحقق من النوع
+        const dishPrice = Number(dish.price);
+        if (!Number.isFinite(dishPrice) || dishPrice < 0 || dishPrice > 100_000) {
+          throw new HttpsError("failed-precondition", `سعر الطبق غير صالح: ${dish.name}`);
+        }
         // ✅ حساب السعر بشكل صحيح (سعر الطبق + الإضافات) × الكمية
-        subtotal += (dish.price + addonsPrice) * quantity;
-        orderItems.push({ dishId: item.dishId, name: dish.name, price: dish.price, quantity, notes: item.notes || "", selectedAddons: validatedAddons, addonsPrice });
+        subtotal += (dishPrice + addonsPrice) * quantity;
+        orderItems.push({
+          dishId: item.dishId,
+          name: String(dish.name || "").slice(0, 120),
+          price: dishPrice,
+          quantity,
+          notes: typeof item.notes === "string" ? item.notes.trim().slice(0, 300) : "",
+          selectedAddons: validatedAddons,
+          addonsPrice,
+        });
       }
 
       let discount = 0;
@@ -520,7 +547,7 @@ function applyDeliveryFinancials(
 }
 
 export const updateOrderStatus = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
@@ -550,6 +577,12 @@ export const updateOrderStatus = onCall(
       const currentStatus = orderData.status;
       const userSnap = await t.get(db.doc(`users/${uid}`));
       const role = userSnap.data()?.role;
+
+      // ✅ إعادة المحاولة (شبكة/مهلة) بعد نجاح الانتقال: لا نعيد أي أثر مالي
+      //    أو إشعار، ونرجع نجاحاً حتى لا تظهر للمستخدم رسالة فشل كاذبة.
+      if (currentStatus === newStatus) {
+        return { ok: true, duplicate: true, notify: null };
+      }
 
       // ✅ صلاحية الإلغاء: الأدمن، الزبون صاحب الطلب، أو مالك المطعم.
       if (newStatus === "Cancelled") {
@@ -854,7 +887,39 @@ export const updateOrderStatus = onCall(
                    && orderData.courierInviteStatus === "pending") {
           t.set(boardRef, { status: newStatus, updatedAt: now }, { merge: true });
         }
-        return { ok: true, notify: null };
+
+        const kitchenMessages: Record<string, { title: string; body: string; type: string }> = {
+          Accepted: {
+            title: "تم قبول طلبك ✅",
+            body: `بدأ ${orderData.restaurantName} تجهيز طلبك.`,
+            type: "order_accepted",
+          },
+          Preparing: {
+            title: "طلبك قيد التحضير 👨‍🍳",
+            body: `${orderData.restaurantName} يعمل على طلبك الآن.`,
+            type: "order_preparing",
+          },
+          Ready: {
+            title: "طلبك جاهز 🛎️",
+            body: `طلبك من ${orderData.restaurantName} جاهز — بانتظار مندوب.`,
+            type: "order_ready",
+          },
+        };
+        const msg = kitchenMessages[newStatus];
+        return {
+          ok: true,
+          duplicate: false,
+          notify: msg
+            ? {
+                userId: orderData.userId,
+                event: newStatus,
+                title: msg.title,
+                body: msg.body,
+                type: msg.type,
+                pushData: { url: "/order-tracking", tag: `status-${orderId}` },
+              }
+            : null,
+        };
       }
 
       // ✅ إلغاء (أو أي انتقال متبقٍ): تحديث الطلب وحذف البطاقة العامة.
@@ -896,11 +961,11 @@ export const updateOrderStatus = onCall(
 );
 
 export const checkPromo = onCall(
-  { region: "europe-west1" },
+  { ...appCheckOpts, region: "europe-west1" },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
-    assertRateLimit(uid, "applyReferralCode", 10, 60_000);
+    assertRateLimit(uid, "checkPromo", 30, 60_000);
 
     const code = typeof request.data?.code === "string" ? request.data.code.trim().toUpperCase() : "";
     if (!code) throw new HttpsError("invalid-argument", "أدخل كود الخصم");
@@ -931,11 +996,12 @@ export const checkPromo = onCall(
  *    - Push لكل المندوبين المسجلين للإشعارات
  */
 export const requestCourier = onCall(
-  { region: "europe-west1" },
+  { ...appCheckOpts, region: "europe-west1" },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
+    assertRateLimit(uid, "requestCourier", 10, 60_000);
     const { orderId } = request.data;
     if (!orderId) throw new HttpsError("invalid-argument", "معرّف الطلب مطلوب");
 
@@ -1005,11 +1071,12 @@ export const requestCourier = onCall(
 );
 
 export const settleDriverCash = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
+    assertRateLimit(uid, "settleDriverCash", 20, 60_000);
     const { driverId, amountReceived, notes, settlementId } = request.data || {};
     if (typeof driverId !== "string" || !driverId) {
       throw new HttpsError("invalid-argument", "معرّف السائق مطلوب");
@@ -1031,28 +1098,36 @@ export const settleDriverCash = onCall(
 
     const summary = await db.runTransaction(async (t) => {
       const now = Timestamp.now();
+      const settlementRef = settlementId
+        ? db.doc(`settlements/${settlementId}`)
+        : db.collection("settlements").doc();
+
+      // ✅ التحقق من التكرار أولاً: إعادة المحاولة بعد نجاح التسوية يجب أن
+      //    تعيد النتيجة الأصلية حتى لو أصبح رصيد المحفظة صفراً.
+      if (settlementId) {
+        const existing = await t.get(settlementRef);
+        if (existing.exists) {
+          const prev = existing.data()!;
+          if (prev.driverId && prev.driverId !== driverId) {
+            throw new HttpsError("permission-denied", "معرّف تسوية مستخدم لمندوب آخر");
+          }
+          return {
+            duplicate: true,
+            settlementId: settlementRef.id,
+            amountExpected: Number(prev.amountExpected) || 0,
+            amountReceived: Number(prev.amountReceived) || 0,
+            shortageCarried: Number(prev.shortageCarried) || 0,
+            overageCredit: Number(prev.overageCredit) || 0,
+          };
+        }
+      }
+
       const walletRef = db.doc(`driverWallets/${driverId}`);
       const walletSnap = await t.get(walletRef);
       if (!walletSnap.exists) {
         throw new HttpsError("not-found", "محفظة السائق غير موجودة");
       }
       const wallet = walletSnap.data()!;
-      const settlementRef = settlementId
-        ? db.doc(`settlements/${settlementId}`)
-        : db.collection("settlements").doc();
-      if (settlementId) {
-        const existing = await t.get(settlementRef);
-        if (existing.exists) {
-          return {
-            duplicate: true,
-            settlementId: settlementRef.id,
-            amountExpected: Number(existing.data()?.amountExpected) || 0,
-            amountReceived: Number(existing.data()?.amountReceived) || 0,
-            shortageCarried: Number(existing.data()?.shortageCarried) || 0,
-            overageCredit: Number(existing.data()?.overageCredit) || 0,
-          };
-        }
-      }
 
       // ✅ المصدر الأساسي هو cashDueToAdmin؛ الرصيد القديم fallback للتوافق.
       const expected = round2(
@@ -1099,6 +1174,21 @@ export const settleDriverCash = onCall(
         { merge: true },
       );
 
+      // ✅ سجل تدقيق مالي مستقل بجانب التسوية — لا يُعدَّل لاحقاً من العميل.
+      t.set(db.doc(`ledger/${settlementRef.id}`), {
+        entryId: settlementRef.id,
+        type: "driver_cash_settlement",
+        driverId,
+        amountExpected: expected,
+        amountReceived: received,
+        difference,
+        shortageCarried,
+        overageCredit,
+        ordersCount: Number(wallet.cashOrdersSinceSettlement) || 0,
+        postedBy: uid,
+        createdAt: now,
+      });
+
       return {
         duplicate: false,
         settlementId: settlementRef.id,
@@ -1119,11 +1209,12 @@ export const settleDriverCash = onCall(
  *    ثم يخصم المبلغ. لا يمكن صرف نفس الرصيد مرتين.
  */
 export const settleRestaurantPayable = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
+    assertRateLimit(uid, "settleRestaurantPayable", 20, 60_000);
     const { restaurantId, amountPaid, notes, payoutId } = request.data || {};
     if (typeof restaurantId !== "string" || !restaurantId) {
       throw new HttpsError("invalid-argument", "معرّف المطعم مطلوب");
@@ -1145,6 +1236,30 @@ export const settleRestaurantPayable = onCall(
 
     const summary = await db.runTransaction(async (t) => {
       const now = Timestamp.now();
+      const payoutRef = payoutId
+        ? db.doc(`restaurantPayouts/${payoutId}`)
+        : db.collection("restaurantPayouts").doc();
+
+      // ✅ التحقق من التكرار قبل فحص الرصيد — وإلا فإن إعادة المحاولة بعد
+      //    صرف كامل الرصيد تفشل بدل أن تعيد نتيجة الصرف الأصلية.
+      if (payoutId) {
+        const existing = await t.get(payoutRef);
+        if (existing.exists) {
+          const prev = existing.data()!;
+          if (prev.restaurantId && prev.restaurantId !== restaurantId) {
+            throw new HttpsError("permission-denied", "معرّف صرف يخص مطعماً آخر");
+          }
+          return {
+            duplicate: true,
+            payoutId: payoutRef.id,
+            amountExpected: Number(prev.amountExpected) || 0,
+            amountPaid: Number(prev.amountPaid) || 0,
+            remainingBalance: Number(prev.remainingBalance) || 0,
+            overpayment: Number(prev.overpayment) || 0,
+          };
+        }
+      }
+
       const walletRef = db.doc(`restaurantWallets/${restaurantId}`);
       const walletSnap = await t.get(walletRef);
       if (!walletSnap.exists) {
@@ -1153,21 +1268,6 @@ export const settleRestaurantPayable = onCall(
       const pending = round2(Number(walletSnap.data()?.pendingBalance) || 0);
       if (pending <= 0) {
         throw new HttpsError("failed-precondition", "لا يوجد رصيد مستحق لهذا المطعم");
-      }
-      const payoutRef = payoutId
-        ? db.doc(`restaurantPayouts/${payoutId}`)
-        : db.collection("restaurantPayouts").doc();
-      if (payoutId) {
-        const existing = await t.get(payoutRef);
-        if (existing.exists) {
-          return {
-            duplicate: true,
-            payoutId: payoutRef.id,
-            amountExpected: Number(existing.data()?.amountExpected) || 0,
-            amountPaid: Number(existing.data()?.amountPaid) || 0,
-            remainingBalance: Number(existing.data()?.remainingBalance) || 0,
-          };
-        }
       }
 
       const remainingBalance = round2(Math.max(0, pending - paid));
@@ -1229,11 +1329,12 @@ export const settleRestaurantPayable = onCall(
  * يستخدمها الشوفير للرد على دعوات الطلبات ذات الأولوية
  */
 export const respondToCourierInvite = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
 
+    assertRateLimit(uid, "respondToCourierInvite", 30, 60_000);
     const { orderId, accept } = request.data;
     if (!orderId || typeof accept !== 'boolean') {
       throw new HttpsError("invalid-argument", "بيانات غير مكتملة");
@@ -1388,7 +1489,7 @@ export const checkExpiredCourierInvites = onSchedule(
  * ✅ دالة لإنشاء كود دعوة للشوفير عند تحويل حسابه إلى courier
  */
 export const generateCourierReferralCode = onCall(
-  { region: "europe-west1" },
+  { ...appCheckOpts, region: "europe-west1" },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -1428,7 +1529,7 @@ export const generateCourierReferralCode = onCall(
  *    (مع مهلة 5 دقائق للقبول قبل تحرير الطلب لبقية المندوبين).
  */
 export const applyReferralCode = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -1505,7 +1606,7 @@ export const applyReferralCode = onCall(
 interface RateOrderInput { orderId: string; stars: number; comment?: string; }
 
 export const rateOrder = onCall<RateOrderInput>(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -1591,7 +1692,7 @@ export const rateOrder = onCall<RateOrderInput>(
 // ============================================================================
 
 export const getRestaurantRatings = onCall<{ restaurantId: string }>(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
     const { restaurantId } = request.data || {};
     if (!restaurantId || typeof restaurantId !== "string") {
@@ -1643,11 +1744,13 @@ export const getRestaurantRatings = onCall<{ restaurantId: string }>(
 //    Auth ويُجهّل بياناته الشخصية في الطلبات السابقة.
 // ============================================================================
 export const deleteMyAccount = onCall(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  { ...appCheckOpts, region: "europe-west1", memory: "512MiB", timeoutSeconds: 540 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
 
+    const uidHash = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 32);
+    const auditRef = db.doc(`accountDeletions/${uidHash}`);
     const userRef = db.doc(`users/${uid}`);
     const userSnap = await userRef.get();
     const role = userSnap.exists ? userSnap.data()?.role : "customer";
@@ -1659,15 +1762,21 @@ export const deleteMyAccount = onCall(
       );
     }
 
-    const ordersSnap = await db
-      .collection("orders")
-      .where("userId", "==", uid)
-      .orderBy("createdAt", "desc")
-      .limit(500)
-      .get();
-
-    const active = ordersSnap.docs.some(
-      (d) => !["Delivered", "Cancelled"].includes(d.data().status),
+    // ✅ كل طلبات المستخدم بالصفحات — لا حد 500 صلب. الطلبات النشطة تمنع
+    //    الحذف حتى لا يبقى طلب بلا صاحبه.
+    const orders = await readPagedQuery(
+      db.collection("orders").where("userId", "==", uid).orderBy("__name__"),
+      50_000,
+      300,
+    );
+    if (!orders.complete) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "عدد طلبات الحساب كبير جداً — تواصل مع الدعم لإتمام الحذف يدوياً",
+      );
+    }
+    const active = orders.docs.some(
+      (d: any) => !["Delivered", "Cancelled"].includes(d.data().status),
     );
     if (active) {
       throw new HttpsError(
@@ -1675,6 +1784,18 @@ export const deleteMyAccount = onCall(
         "لديك طلب جارٍ — انتظر اكتماله أو ألغِه قبل حذف الحساب",
       );
     }
+
+    // سجل تدقيق بلا أي بيانات شخصية: بصمة UID فقط + أعداد العملية.
+    await auditRef.set(
+      {
+        uidHash,
+        action: "delete_my_account",
+        status: "started",
+        role,
+        startedAt: Timestamp.now(),
+      },
+      { merge: true },
+    );
 
     const anonymized = {
       customerName: "حساب محذوف",
@@ -1684,48 +1805,85 @@ export const deleteMyAccount = onCall(
       deliveryAddress: "",
       deliveryAddressDetails: "",
       orderNotes: "",
+      deletedUser: true,
     };
-    for (let i = 0; i < ordersSnap.docs.length; i += 400) {
+    let anonymizedOrders = 0;
+    for (let i = 0; i < orders.docs.length; i += 400) {
       const batch = db.batch();
-      ordersSnap.docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, anonymized));
+      orders.docs.slice(i, i + 400).forEach((d: any) => {
+        batch.update(d.ref, anonymized);
+        anonymizedOrders++;
+      });
       await batch.commit();
     }
 
-    // ✅ حذف دفتر العناوين والإشعارات المرتبطة بالحساب
-    const addressesSnap = await db.collection(`users/${uid}/addresses`).limit(500).get();
-    if (!addressesSnap.empty) {
+    // ✅ حذف كل صفحات دفتر العناوين
+    let deletedAddresses = 0;
+    for (;;) {
+      const snap = await db.collection(`users/${uid}/addresses`).limit(400).get();
+      if (snap.empty) break;
       const batch = db.batch();
-      addressesSnap.docs.forEach((d) => batch.delete(d.ref));
+      snap.docs.forEach((d) => {
+        batch.delete(d.ref);
+        deletedAddresses++;
+      });
       await batch.commit();
+      if (snap.size < 400) break;
     }
-    const notificationsSnap = await db
-      .collection("notifications")
-      .where("userId", "==", uid)
-      .limit(500)
-      .get();
-    if (!notificationsSnap.empty) {
+
+    // ✅ حذف كل الإشعارات المرتبطة بالحساب
+    let deletedNotifications = 0;
+    for (;;) {
+      const snap = await db
+        .collection("notifications")
+        .where("userId", "==", uid)
+        .limit(400)
+        .get();
+      if (snap.empty) break;
       const batch = db.batch();
-      notificationsSnap.docs.forEach((d) => batch.delete(d.ref));
+      snap.docs.forEach((d) => {
+        batch.delete(d.ref);
+        deletedNotifications++;
+      });
       await batch.commit();
+      if (snap.size < 400) break;
     }
+
     // ✅ إخفاء هوية التقييمات مع الحفاظ على متوسط تقييم المطعم
-    const ratingsSnap = await db
-      .collection("ratings")
-      .where("userId", "==", uid)
-      .limit(500)
-      .get();
-    if (!ratingsSnap.empty) {
+    let anonymizedRatings = 0;
+    for (;;) {
+      const snap = await db
+        .collection("ratings")
+        .where("userId", "==", uid)
+        .limit(400)
+        .get();
+      if (snap.empty) break;
       const batch = db.batch();
-      ratingsSnap.docs.forEach((d) =>
-        batch.update(d.ref, { userId: "deleted", deletedUser: true }),
-      );
+      snap.docs.forEach((d) => {
+        batch.update(d.ref, { userId: "deleted", deletedUser: true });
+        anonymizedRatings++;
+      });
       await batch.commit();
+      if (snap.size < 400) break;
     }
 
-    await userRef.delete().catch(() => {});
+    // ✅ لا نبتلع فشل حذف مستند المستخدم — وإلا حُذف حساب Auth وبقيت البيانات.
+    await userRef.delete();
     await getAuth().deleteUser(uid).catch((e: any) => {
       if (e?.code !== "auth/user-not-found") throw e;
     });
+
+    await auditRef.set(
+      {
+        status: "completed",
+        completedAt: Timestamp.now(),
+        anonymizedOrders,
+        deletedAddresses,
+        deletedNotifications,
+        anonymizedRatings,
+      },
+      { merge: true },
+    );
 
     return { ok: true };
   },
@@ -1762,6 +1920,12 @@ function zonedMidnightUtc(dateKey: string, timeZone = REPORTS_TZ): Date {
   return new Date(utc);
 }
 
+function previousDateKey(dateKey: string): string {
+  const d = new Date(`${dateKey}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
 function localDateKey(date = new Date(), timeZone = REPORTS_TZ): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone,
@@ -1773,22 +1937,58 @@ function localDateKey(date = new Date(), timeZone = REPORTS_TZ): string {
   return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
+/**
+ * ✅ قراءة كل الصفحات بدل حد 1000 صلب. سقف 20 ألف مستند حماية من الشذوذ،
+ *    ويُعلَّم التقرير `complete=false` إذا تجاوزه بدل أن يكذب.
+ */
+async function readPagedQuery(
+  baseQuery: any,
+  maxDocs = 20_000,
+  pageSize = 300,
+): Promise<{ docs: any[]; complete: boolean }> {
+  const docs: any[] = [];
+  let last: any = null;
+  while (docs.length < maxDocs) {
+    let q = baseQuery;
+    if (last) q = q.startAfter(last);
+    const snap = await q.limit(pageSize).get();
+    docs.push(...snap.docs);
+    if (snap.size < pageSize) return { docs, complete: true };
+    last = snap.docs[snap.size - 1];
+  }
+  return { docs: docs.slice(0, maxDocs), complete: false };
+}
+
 async function buildDailyReport(dateKey: string) {
   const start = zonedMidnightUtc(dateKey);
-  const end = zonedMidnightUtc(
-    localDateKey(new Date(start.getTime() + 36 * 3600_000)),
+  // اليوم التالي محلياً — مستقل عن عدد الساعات (23/24/25) في يوم التوقيت الصيفي
+  const nextKey = localDateKey(new Date(start.getTime() + 36 * 3600_000));
+  const end = zonedMidnightUtc(nextKey);
+  const startTs = Timestamp.fromDate(start);
+  const endTs = Timestamp.fromDate(end);
+
+  // (أ) الطلبات المنشأة في اليوم — لعدّ الطلبات والحالات، وليست أساس المال.
+  const created = await readPagedQuery(
+    db.collection("orders")
+      .where("createdAt", ">=", startTs)
+      .where("createdAt", "<", endTs)
+      .orderBy("createdAt", "asc"),
   );
-  const snap = await db
-    .collection("orders")
-    .where("createdAt", ">=", Timestamp.fromDate(start))
-    .where("createdAt", "<", Timestamp.fromDate(end))
-    .limit(1000)
-    .get();
+
+  // (ب) الطلبات المسلَّمة في اليوم — أساس GMV والعمولات والأرباح والتحصيل.
+  //     هذا يفصل تاريخ الإنشاء عن تاريخ التسليم/التحصيل للطلبات العابرة لمنتصف الليل.
+  const delivered = await readPagedQuery(
+    db.collection("orders")
+      .where("status", "==", "Delivered")
+      .where("deliveredAt", ">=", startTs)
+      .where("deliveredAt", "<", endTs)
+      .orderBy("deliveredAt", "asc"),
+  );
 
   let deliveredCount = 0;
   let cancelledCount = 0;
   let activeCount = 0;
-  let grossSales = 0;
+  let gmv = 0;
   let foodNet = 0;
   let deliveryFees = 0;
   let discounts = 0;
@@ -1796,30 +1996,42 @@ async function buildDailyReport(dateKey: string) {
   let restaurantNet = 0;
   let driverEarnings = 0;
   let cashCollected = 0;
+  let cashShortfall = 0;
+  let cashDueToAdmin = 0;
+  let prepaidTotal = 0;
   const byStatus: Record<string, number> = {};
   const topRestaurants: Record<string, { name: string; orders: number; sales: number }> = {};
 
-  snap.docs.forEach((docSnap) => {
+  created.docs.forEach((docSnap: any) => {
     const o = docSnap.data();
     byStatus[o.status] = (byStatus[o.status] || 0) + 1;
-    if (o.status === "Delivered") deliveredCount++;
-    else if (o.status === "Cancelled") cancelledCount++;
-    else activeCount++;
+    if (o.status === "Cancelled") cancelledCount++;
+    else if (!["Delivered"].includes(o.status)) activeCount++;
+  });
 
-    if (o.status !== "Delivered") return;
-    const total = Number(o.total) || 0;
-    const subtotal = Number(o.subtotal) || 0;
-    const discount = Number(o.discount) || 0;
-    const delivery = Number(o.deliveryFee) || 0;
+  delivered.docs.forEach((docSnap: any) => {
+    const o = docSnap.data();
+    deliveredCount++;
+    const total = round2(Number(o.total) || 0);
+    const subtotal = round2(Number(o.subtotal) || 0);
+    const discount = round2(Number(o.discount) || 0);
+    const delivery = round2(Number(o.deliveryFee) || 0);
     const f = o.financials || {};
-    grossSales += total;
+    const paid = round2(
+      Number(f.customerPaid ?? o.cashCollected ?? total) || 0,
+    );
+    const method = o.paymentMethod || "CASH";
+    gmv += total;
     foodNet += Math.max(0, subtotal - discount);
     deliveryFees += delivery;
     discounts += discount;
     platformCommission += Number(f.platformCommission) || 0;
-    restaurantNet += Number(f.restaurantNet) || 0;
-    driverEarnings += Number(f.driverEarning) || 0;
-    if (o.paymentMethod === "CASH") cashCollected += total;
+    restaurantNet += Number(f.restaurantPayable ?? f.restaurantNet) || 0;
+    driverEarnings += Number(f.courierEarning ?? f.driverEarning) || 0;
+    cashDueToAdmin += Number(f.courierCashDueToAdmin) || 0;
+    cashShortfall += Math.max(0, round2(total - paid));
+    if (method === "CASH") cashCollected += paid;
+    else prepaidTotal += paid;
 
     const rid = o.restaurantId || "unknown";
     if (!topRestaurants[rid]) {
@@ -1835,11 +2047,18 @@ async function buildDailyReport(dateKey: string) {
 
   const report = {
     dateKey,
-    ordersCount: snap.size,
+    version: 2,
+    periodStart: startTs,
+    periodEnd: endTs,
+    // عدّ الطلبات (حسب الإنشاء) — لا تُخلط مع أرقام التحصيل (حسب التسليم)
+    ordersCount: created.docs.length,
+    ordersCreated: created.docs.length,
     deliveredCount,
     cancelledCount,
     activeCount,
-    grossSales: round2(grossSales),
+    // أرقام مالية (حسب التسليم)
+    gmv: round2(gmv),
+    grossSales: round2(gmv), // توافق مع الواجهة القديمة
     foodNet: round2(foodNet),
     deliveryFees: round2(deliveryFees),
     discounts: round2(discounts),
@@ -1847,16 +2066,22 @@ async function buildDailyReport(dateKey: string) {
     restaurantNet: round2(restaurantNet),
     driverEarnings: round2(driverEarnings),
     cashCollected: round2(cashCollected),
-    avgOrderValue: round2(deliveredCount ? grossSales / deliveredCount : 0),
+    prepaidTotal: round2(prepaidTotal),
+    cashDueToAdmin: round2(cashDueToAdmin),
+    cashShortfall: round2(cashShortfall),
+    uncollectedCash: round2(cashShortfall),
+    avgOrderValue: round2(deliveredCount ? gmv / deliveredCount : 0),
     byStatus,
     topRestaurants: Object.entries(topRestaurants)
       .map(([id, v]) => ({ id, ...v, sales: round2(v.sales) }))
       .sort((a, b) => b.sales - a.sales)
-      .slice(0, 5),
-    complete: snap.size < 1000,
+      .slice(0, 10),
+    complete: created.complete && delivered.complete,
+    truncated: !(created.complete && delivered.complete),
     generatedAt: Timestamp.now(),
   };
-  await db.doc(`reports/${dateKey}`).set(report, { merge: true });
+  // set كامل (لا merge) حتى لا تبقى حقول قديمة من إعادة بناء سابقة.
+  await db.doc(`reports/${dateKey}`).set(report);
   return report;
 }
 
@@ -1869,14 +2094,14 @@ export const dailyReport = onSchedule(
     timeoutSeconds: 120,
   },
   async () => {
-    const yesterday = localDateKey(new Date(Date.now() - 24 * 3600_000));
+    const yesterday = previousDateKey(localDateKey());
     const report = await buildDailyReport(yesterday);
     console.log(`dailyReport ${yesterday}: ${report.ordersCount} طلب، مبيعات ${report.grossSales}`);
   },
 );
 
 export const generateDailyReport = onCall<{ date?: string }>(
-  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 120 },
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 120 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -1885,7 +2110,7 @@ export const generateDailyReport = onCall<{ date?: string }>(
       throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
     }
     const requested = typeof request.data?.date === "string" ? request.data.date : "";
-    const dateKey = requested || localDateKey(new Date(Date.now() - 24 * 3600_000));
+    const dateKey = requested || previousDateKey(localDateKey());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
       throw new HttpsError("invalid-argument", "صيغة التاريخ يجب أن تكون YYYY-MM-DD");
     }
@@ -1935,3 +2160,87 @@ function isWithinOpeningHours(hours: any): boolean {
   if (minutes < close) return days.includes((day + 6) % 7);
   return false;
 }
+
+// ============================================================================
+// ✅ ترحيل عمولات المطاعم من المستند العام (restaurants) إلى المستند الخاص
+//    (restaurantSettings) ثم حذف الحقل العام. آمن للتشغيل أكثر من مرة.
+// ============================================================================
+export const migrateRestaurantCommissions = onCall<{ dryRun?: boolean }>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 300 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (userSnap.data()?.role !== "admin") {
+      throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
+    }
+    const dryRun = request.data?.dryRun === true;
+
+    const restaurants = await readPagedQuery(
+      db.collection("restaurants").orderBy("__name__"),
+      10_000,
+      300,
+    );
+
+    let scanned = 0;
+    let pendingMigration = 0;
+    let migrated = 0;
+    let publicFieldsRemoved = 0;
+    let invalidSkipped = 0;
+    const examples: { restaurantId: string; action: string; percent?: number }[] = [];
+
+    for (const docSnap of restaurants.docs) {
+      scanned++;
+      const data = docSnap.data() || {};
+      const publicHas = Object.prototype.hasOwnProperty.call(data, "commissionPercent");
+      if (!publicHas) continue;
+      const raw = Number(data.commissionPercent);
+      const valid = Number.isFinite(raw) && raw >= 0 && raw <= 100;
+      const settingsSnap = await db.doc(`restaurantSettings/${docSnap.id}`).get();
+      const settingsHas =
+        settingsSnap.exists &&
+        settingsSnap.data()?.commissionPercent !== undefined;
+
+      if (!settingsHas && valid) {
+        pendingMigration++;
+        if (examples.length < 20) {
+          examples.push({
+            restaurantId: docSnap.id,
+            action: "move_to_private",
+            percent: Math.round(raw * 100) / 100,
+          });
+        }
+        if (!dryRun) {
+          await db.doc(`restaurantSettings/${docSnap.id}`).set(
+            {
+              commissionPercent: Math.round(raw * 100) / 100,
+              updatedAt: Timestamp.now(),
+              migratedFromPublicRestaurant: true,
+            },
+            { merge: true },
+          );
+        }
+      } else if (!settingsHas && !valid) {
+        invalidSkipped++;
+      }
+
+      if (!dryRun) {
+        await docSnap.ref.update({ commissionPercent: FieldValue.delete() });
+        publicFieldsRemoved++;
+      }
+      if (settingsHas || valid) migrated++;
+    }
+
+    return {
+      ok: true,
+      dryRun,
+      scanned,
+      pendingMigration,
+      migrated,
+      publicFieldsRemoved,
+      invalidSkipped,
+      examples,
+      complete: restaurants.complete,
+    };
+  },
+);

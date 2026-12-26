@@ -120,6 +120,14 @@ export interface SettleDriverCashPayload {
   notes?: string;
   settlementId?: string;
 }
+
+/** ✅ معرّف عملية مالي ثابت — يُنشأ قبل الإرسال ويُعاد استخدامه عند المحاولة. */
+export function newOperationId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 interface SettleDriverCashResult {
   ok: boolean;
   settlementId?: string;
@@ -138,17 +146,14 @@ export async function settleDriverCash(
   driverId: string,
   amountReceived: number,
   notes?: string,
+  settlementId?: string,
 ): Promise<{ ok: boolean; message?: string; result?: SettleDriverCashResult }> {
   try {
-    const settlementId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const res = await settleDriverCashFn({
       driverId,
       amountReceived,
       notes,
-      settlementId,
+      settlementId: settlementId || newOperationId(),
     });
     return { ok: true, result: res.data };
   } catch (error: unknown) {
@@ -351,6 +356,7 @@ export async function settleRestaurantPayable(
   restaurantId: string,
   amountPaid: number,
   notes?: string,
+  payoutId?: string,
 ): Promise<{
   ok: boolean;
   message?: string;
@@ -364,18 +370,47 @@ export async function settleRestaurantPayable(
   };
 }> {
   try {
-    const payoutId =
-      typeof crypto !== "undefined" && "randomUUID" in crypto
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const res = await settleRestaurantPayableFn({
       restaurantId,
       amountPaid,
       notes,
-      payoutId,
+      payoutId: payoutId || newOperationId(),
     });
     return { ok: true, result: res.data };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "فشل صرف المستحقات") };
+  }
+}
+
+// ----------------------------------------------------------------------------
+// ✅ ترحيل عمولات المطاعم القديمة إلى المستند الخاص (إدارة فقط)
+// ----------------------------------------------------------------------------
+export interface CommissionMigrationResult {
+  ok: boolean;
+  dryRun: boolean;
+  scanned: number;
+  pendingMigration: number;
+  migrated: number;
+  publicFieldsRemoved: number;
+  invalidSkipped: number;
+  complete: boolean;
+}
+
+const migrateCommissionsFn = httpsCallable<
+  { dryRun?: boolean },
+  CommissionMigrationResult
+>(functionsRegional, "migrateRestaurantCommissions");
+
+export async function migrateRestaurantCommissions(
+  dryRun = false,
+): Promise<{ ok: true; result: CommissionMigrationResult } | { ok: false; message: string }> {
+  try {
+    const res = await migrateCommissionsFn({ dryRun });
+    return { ok: true, result: res.data };
+  } catch (error: unknown) {
+    return {
+      ok: false,
+      message: extractErrorMessage(error, "فشل ترحيل العمولات"),
+    };
   }
 }

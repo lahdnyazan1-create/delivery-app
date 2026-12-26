@@ -17,6 +17,9 @@ export interface DailyReport {
   restaurantNet: number;
   driverEarnings: number;
   cashCollected: number;
+  cashShortfall?: number;
+  prepaidTotal?: number;
+  cashDueToAdmin?: number;
   avgOrderValue: number;
   byStatus?: Record<string, number>;
   topRestaurants?: { id: string; name: string; orders: number; sales: number }[];

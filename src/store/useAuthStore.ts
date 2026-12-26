@@ -44,6 +44,8 @@ interface AuthState {
     lat?: number;
     lng?: number;
   }) => Promise<{ ok: boolean; message: string }>;
+  toggleFavoriteRestaurant: (restaurantId: string) => Promise<{ ok: boolean; message?: string }>;
+  toggleFavoriteDish: (dishId: string) => Promise<{ ok: boolean; message?: string }>;
   completeOnboarding: () => void;
   clearError: () => void;
 }
@@ -161,6 +163,38 @@ export const useAuthStore = create<AuthState>()(
           return { ok: true, message: "تم تحديث الموقع" };
         } catch (error: any) {
           return { ok: false, message: error.message };
+        }
+      },
+
+      toggleFavoriteRestaurant: async (restaurantId) => {
+        const { user } = get();
+        if (!user) return { ok: false, message: "سجّل الدخول أولاً" };
+        const current = user.favoriteRestaurants || [];
+        const next = current.includes(restaurantId)
+          ? current.filter((id) => id !== restaurantId)
+          : [...current, restaurantId].slice(0, 100);
+        try {
+          await updateUserProfileFirestore(user.uid, { favoriteRestaurants: next });
+          set({ user: { ...user, favoriteRestaurants: next } });
+          return { ok: true };
+        } catch (error: any) {
+          return { ok: false, message: error?.message || "تعذّر تحديث المفضلة" };
+        }
+      },
+
+      toggleFavoriteDish: async (dishId) => {
+        const { user } = get();
+        if (!user) return { ok: false, message: "سجّل الدخول أولاً" };
+        const current = user.favoriteDishes || [];
+        const next = current.includes(dishId)
+          ? current.filter((id) => id !== dishId)
+          : [...current, dishId].slice(0, 200);
+        try {
+          await updateUserProfileFirestore(user.uid, { favoriteDishes: next });
+          set({ user: { ...user, favoriteDishes: next } });
+          return { ok: true };
+        } catch (error: any) {
+          return { ok: false, message: error?.message || "تعذّر تحديث المفضلة" };
         }
       },
 

@@ -35,6 +35,8 @@ export const useAppStore = () => {
   const initAuthListener = useAuthStore((s) => s.initAuthListener);
   const updateUserProfile = useAuthStore((s) => s.updateUserProfile);
   const updateUserLocation = useAuthStore((s) => s.updateUserLocation);
+  const toggleFavoriteRestaurant = useAuthStore((s) => s.toggleFavoriteRestaurant);
+  const toggleFavoriteDish = useAuthStore((s) => s.toggleFavoriteDish);
   const completeOnboarding = useAuthStore((s) => s.completeOnboarding);
 
   // ---------------- Data ----------------
@@ -95,6 +97,8 @@ export const useAppStore = () => {
     initAuthListener,
     updateUserProfile,
     updateUserLocation,
+    toggleFavoriteRestaurant,
+    toggleFavoriteDish,
     completeOnboarding,
 
     // Data Module

@@ -8,23 +8,110 @@ import { STATUS_LABELS_AR } from "@/constants/orderStatuses";
 import { playSound, triggerHaptic } from "@/lib/sound-haptics";
 import { RotateCcw, PackageCheck, Star } from "lucide-react";
 import { formatPrice } from "@/constants/currency";
+import { useToastStore } from "@/store/useToastStore";
+import { isWithinOpeningHours } from "@/lib/openingHours";
+import type { DishAddon } from "@/types/database";
 
 export default function OrderHistory() {
   const router = useRouter();
-  const { orders, loading, addToCart, clearCart, getDish, setActiveOrder } = useAppStore();
+  const {
+    orders,
+    loading,
+    addToCart,
+    clearCart,
+    getDish,
+    setActiveOrder,
+    restaurants,
+  } = useAppStore();
 
-  const handleQuickReOrder = (orderItems: Order["items"], restaurantId: string) => {
+  const handleQuickReOrder = async (
+    orderItems: Order["items"],
+    restaurantId: string,
+  ) => {
+    const restaurant = restaurants.find((r) => r.id === restaurantId);
+    if (
+      !restaurant ||
+      restaurant.active !== true ||
+      restaurant.acceptingOrders === false ||
+      !isWithinOpeningHours(restaurant.openingHours)
+    ) {
+      useToastStore.getState().error("المطعم غير متاح للطلب حالياً");
+      return;
+    }
+
+    // ✅ إعادة بناء السلة بأسعار وإضافات اليوم، وليس بأسعار الطلب القديم.
+    const lines: {
+      dishId: string;
+      quantity: number;
+      notes: string;
+      addons: DishAddon[];
+    }[] = [];
+    const missing: string[] = [];
+    let removedAddons = 0;
+
+    for (const item of orderItems) {
+      const dish = getDish(item.dishId || item.id || "");
+      if (!dish || dish.available === false || dish.restaurantId !== restaurantId) {
+        missing.push(item.name);
+        continue;
+      }
+      const addons: DishAddon[] = [];
+      for (const oldAddon of item.selectedAddons || []) {
+        const current = (dish.addons || []).find((a) => a.id === oldAddon.id);
+        if (current) addons.push({ ...current });
+        else removedAddons++;
+      }
+      lines.push({
+        dishId: dish.id,
+        quantity: Math.max(1, Number(item.quantity) || 1),
+        notes: String(item.notes || "").slice(0, 300),
+        addons,
+      });
+    }
+
+    if (lines.length === 0) {
+      useToastStore.getState().error(
+        "كل أصناف هذا الطلب غير متاحة حالياً — تصفّح القائمة الجديدة",
+      );
+      return;
+    }
+
+    if (missing.length > 0 || removedAddons > 0) {
+      const details = [
+        missing.length > 0
+          ? `غير متاح: ${missing.slice(0, 4).join("، ")}${missing.length > 4 ? "…" : ""}`
+          : "",
+        removedAddons > 0 ? `أُزيلت ${removedAddons} إضافة لم تعد موجودة` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const ok = await useToastStore.getState().confirm({
+        title: "بعض الأصناف تغيّرت",
+        message: `${details}. هل تريد إضافة الأصناف المتاحة فقط بأسعارها الحالية؟`,
+        confirmText: "متابعة",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+
     playSound("add");
     triggerHaptic("medium");
     clearCart();
-
-    orderItems.forEach((item) => {
-      const dish = getDish(item.dishId || "");
-      if (dish) {
-        addToCart(dish.id, restaurantId);
+    for (const line of lines) {
+      const result = addToCart(
+        line.dishId,
+        restaurantId,
+        line.notes,
+        line.addons,
+        line.quantity,
+      );
+      if (!result.ok) {
+        useToastStore.getState().error(result.message || "تعذّر بناء السلة");
+        return;
       }
-    });
-    // ✅ تم إزالة alert المزعج، سيتم نقل المستخدم تلقائياً أو يرى الشريط العائم يظهر
+    }
+    useToastStore.getState().success("أُعيد بناء السلة بأسعار اليوم — راجعها قبل الدفع");
+    router.push("/cart");
   };
 
   // ✅ التقييم يحدث من صفحة التتبع (تفتح نافذة التقييم تلقائياً للطلب المُسلَّم)

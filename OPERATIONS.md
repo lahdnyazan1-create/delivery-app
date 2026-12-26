@@ -19,10 +19,14 @@ Firebase Console → Firestore → TTL:
 - Collection: `idempotencyKeys` — Field: `expireAt` (24 ساعة).
 بدون TTL تنمو المجموعة وتزيد التكلفة.
 
-## 3. App Check (اختياري مجاني)
+## 3. App Check (اختياري مجاني — موصى به قبل الإطلاق)
+
 1. Firebase Console → App Check → Web → reCAPTCHA v3 (مجاني).
 2. أضف `NEXT_PUBLIC_RECAPTCHA_SITE_KEY`.
-3. راقب نسبة الطلبات الموثقة قبل تفعيل Enforcement — لا تفعّله فوراً حتى لا يُحجب مستخدمون حقيقيون.
+3. راقب نسبة الطلبات الموثقة (`App Check` في Console) قبل تفعيل الإنفاذ.
+4. عند التأكد: `ENFORCE_APP_CHECK=true firebase deploy --only functions`.
+   الافتراضي في الكود غير مفعّل حتى لا يُعطّل مستخدمين حقيقيين.
+5. لا تضع `debug token` في الإنتاج.
 
 ## 4. الحدود والتكلفة
 - `NEXT_PUBLIC_MAX_LIVE_RESTAURANTS` (200)، `NEXT_PUBLIC_MAX_LIVE_DISHES` (1000)، `NEXT_PUBLIC_MAX_LIVE_ORDERS` (500).
@@ -30,7 +34,12 @@ Firebase Console → Firestore → TTL:
 - تنبيه الميزانية في Google Cloud **ليس سقفاً صارماً**؛ راقب الاستخدام أسبوعياً من Console.
 - تجنّب الاستعلامات غير المحدودة. كل الاشتراكات الحية لها `limit`.
 
-## 5. النسخ الاحتياطي والاستعادة
+## 5. التقارير المالية
+- التقارير إصدار 2 تفصل `createdAt` عن `deliveredAt`.
+- أيام ما قبل إضافة `deliveredAt` لا تظهر تلقائياً؛ راجع `DATA_MIGRATIONS.md`.
+- أعد بناء تقرير سابق من «الإدارة → التقارير» أو `generateDailyReport`.
+
+## 6. النسخ الاحتياطي والاستعادة
 > GitHub ليس نسخة احتياطية لقاعدة البيانات.
 
 ```bash
@@ -44,17 +53,17 @@ gcloud firestore import gs://BUCKET/daghri-backups/YYYY-MM-DD
 - اختبر الاستعادة على مشروع منفصل قبل الاعتماد عليها.
 - احتفظ بتصدير أسبوعي لمدة شهر على الأقل.
 
-## 6. المراقبة
+## 7. المراقبة
 - Cloud Logging: تصفية `resource.type="cloud_function"` و`severity>=ERROR`.
 - تنبيه عند فشل `placeOrder` أو `updateOrderStatus` أو `settleDriverCash`.
 - راقب: عدد قراءات Firestore، استدعاءات الدوال، وحجم Storage.
 - راجع سجلات `ledger` و`settlements` يومياً في بداية التشغيل.
 
-## 7. استعادة الحساب/الصلاحيات
+## 8. استعادة الحساب/الصلاحيات
 - لا تمنح `admin` إلا لحساب واحد مخصص؛ تغيير الدور من Firestore Console فقط.
 - إذا فُقد وصول الأدمن: أنشئ مستخدماً جديداً وحدّث `users/{uid}.role = "admin"` يدوياً من Console.
 
-## 8. خطة الطوارئ المالية
+## 9. خطة الطوارئ المالية
 - أوقف استقبال الطلبات من لوحة المطعم (`active=false`) عند أي خلل مالي.
 - لا تصفر محفظة مندوب يدوياً؛ استخدم تبويب المالية ليُسجَّل العجز/الزيادة.
 - أي تعديل يدوي في Console يجب أن يُوثَّق في سجل خارجي مع السبب.

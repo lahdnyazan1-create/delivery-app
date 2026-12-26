@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, Minus, Plus, Check } from "lucide-react";
+import { X, Minus, Plus, Check, Heart } from "lucide-react";
 import type { Dish } from "@/types/database";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
@@ -15,7 +15,13 @@ type DishModalProps = {
 };
 
 export function DishModal({ dish, isOpen, onClose }: DishModalProps) {
-  const { addToCart, replaceCartAndAdd } = useAppStore();
+  const {
+    addToCart,
+    replaceCartAndAdd,
+    user,
+    isAuthenticated,
+    toggleFavoriteDish,
+  } = useAppStore();
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState("");
   const [selectedAddons, setSelectedAddons] = useState<string[]>([]);
@@ -114,7 +120,32 @@ export function DishModal({ dish, isOpen, onClose }: DishModalProps) {
             className="glass max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl p-5 sm:rounded-3xl"
             dir="rtl"
           >
-            <div className="mb-4 flex justify-end">
+            <div className="mb-4 flex items-center justify-between">
+              {dish && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (!isAuthenticated) {
+                      useToastStore.getState().info("سجّل الدخول لحفظ الطبق في المفضلة");
+                      return;
+                    }
+                    const r = await toggleFavoriteDish(dish.id);
+                    if (!r.ok) useToastStore.getState().error(r.message || "تعذّر التحديث");
+                  }}
+                  aria-label="إضافة الطبق للمفضلة"
+                  className={`rounded-lg p-1 ${
+                    user?.favoriteDishes?.includes(dish.id)
+                      ? "text-primary"
+                      : "text-foreground-muted"
+                  }`}
+                >
+                  <Heart
+                    className={`size-5 ${
+                      user?.favoriteDishes?.includes(dish.id) ? "fill-current" : ""
+                    }`}
+                  />
+                </button>
+              )}
               <button
                 ref={closeRef}
                 onClick={onClose}

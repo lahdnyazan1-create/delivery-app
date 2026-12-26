@@ -23,6 +23,7 @@ import { auth } from "@/lib/firebase";
 import { useToastStore } from "@/store/useToastStore";
 import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
 import { AddressBook } from "@/components/profile/AddressBook";
+import { FavoritesSection } from "@/components/profile/FavoritesSection";
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -186,6 +187,7 @@ export default function ProfilePage() {
         </div>
       )}
 
+      {isAuthenticated && <FavoritesSection />}
       {isAuthenticated && <AddressBook />}
 
       <div className="glass mb-5 space-y-3 rounded-2xl p-4" dir="rtl">

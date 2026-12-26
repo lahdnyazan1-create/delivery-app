@@ -1,0 +1,33 @@
+# SECURITY — Daghri Delivery
+
+## هوية وصلاحيات
+- Firebase Auth، وأدوار `customer|vendor|courier|admin` في `users/{uid}.role`.
+- العميل لا يغيّر `role` أو `referralCode` أو الحقول المالية.
+- عمليات الأدمن الحساسة تتحقق من الدور داخل Cloud Function، وليس بإخفاء زر.
+
+## Firestore
+- كتابة `orders`, `orderBoard`, `ledger`, `settlements`, `reports`,
+  `idempotencyKeys`, المحافظ: `false` للعميل (Admin SDK فقط).
+- `users` self-update بقائمة `hasOnly`، والعناوين بقائمة حقول محددة.
+- `restaurantSettings` خاصة بالعمولة؛ `restaurants` عامة بلا عمولة بعد الترحيل.
+- `ratings` قراءة خام للأدمن فقط؛ العام يمر عبر `getRestaurantRatings` باسم أول.
+- لا حذف للطلبات؛ الإلغاء حالة.
+
+## Storage
+- رفع الصور ≤ 5MB ونوع `image/*` فقط.
+- `restaurants/{id}` لمالك المطعم/الأدمن، `dishes/{id}` مالك طبق المطعم،
+  `banners` للأدمن فقط. قراءة عامة للصور.
+
+## الدوال
+- Transactions للطلبات/المالية/الدعوات/التسويات.
+- Idempotency ومفاتيح ثابتة للعمليات المالية.
+- Rate limits محلية لكل instance (ليست موزعة)؛ App Check اختياري.
+- `ENFORCE_APP_CHECK=true` عند النشر **بعد** مراقبة رموز العميل؛ افتراضياً غير مفعّل.
+- لا تُعاد أخطاء تفصيلية تكشف بيانات مستخدمين.
+
+## مخاطر معروفة
+- Rate limit في الذاكرة يعاد ضبطه مع cold start/تعدد النسخ.
+- لا اختبار Emulator/E2E في هذه البيئة.
+- حذف الحساب عملية طويلة؛ السقف 50 ألف طلب مع رفض آمن.
+- `admin` واحد حالياً؛ RBAC التفصيلي (Finance/Support) لم يُبنَ.
+- لا تنبيهات أمنية/مراقبة مُفعّلة بعد.

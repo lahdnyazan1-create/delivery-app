@@ -12,7 +12,7 @@ import {
   updateRestaurant as updateRestaurantFirestore,
   fetchDriverWallets,
 } from "@/lib/firestore";
-import { settleDriverCash } from "@/lib/orders";
+import { newOperationId, settleDriverCash } from "@/lib/orders";
 import { formatPrice } from "@/constants/currency";
 import { inputClass, labelClass } from "./shared";
 
@@ -42,6 +42,8 @@ export function AccessTab() {
   // ✅ مبلغ الاستلام الفعلي لكل مندوب — لا نصفر المحفظة دون إدخاله
   const [settleAmounts, setSettleAmounts] = useState<Record<string, string>>({});
   const [settleNotes, setSettleNotes] = useState<Record<string, string>>({});
+  // ✅ معرّف تسوية ثابت لكل مندوب — يمنع خصم الكاش مرتين عند إعادة المحاولة
+  const [settleOps, setSettleOps] = useState<Record<string, string>>({});
 
   const loadWallets = async () => {
     setWalletsLoading(true);
@@ -82,12 +84,17 @@ export function AccessTab() {
       danger: amount < expected,
     });
     if (!ok) return;
+    const operationId = settleOps[driverId] || newOperationId();
+    if (!settleOps[driverId]) {
+      setSettleOps((prev) => ({ ...prev, [driverId]: operationId }));
+    }
     setSettlingDriverId(driverId);
     try {
       const result = await settleDriverCash(
         driverId,
         amount,
         settleNotes[driverId] || "",
+        operationId,
       );
       if (!result.ok) {
         useToastStore.getState().error(result.message || "فشلت التسوية");
@@ -96,6 +103,11 @@ export function AccessTab() {
           `تمت التسوية — المطلوب ${formatPrice(result.result?.amountExpected || 0)}`,
         );
         setSettleAmounts((prev) => {
+          const next = { ...prev };
+          delete next[driverId];
+          return next;
+        });
+        setSettleOps((prev) => {
           const next = { ...prev };
           delete next[driverId];
           return next;

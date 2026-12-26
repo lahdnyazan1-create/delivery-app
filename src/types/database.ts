@@ -27,6 +27,9 @@ export interface UserProfile {
   fcmTokens?: string[];
   /** ✅ العنوان الافتراضي المختار من دفتر العناوين */
   defaultAddressId?: string | null;
+  /** معرّفات المطاعم/الأطباق المفضلة (حد أعلى في القواعد) */
+  favoriteRestaurants?: string[];
+  favoriteDishes?: string[];
 }
 
 /** ✅ عنوان محفوظ للزبون — يدعم عدة عناوين بدون اشتراط GPS */
@@ -61,8 +64,6 @@ export interface Restaurant {
   ratingCount?: number;
   /** @deprecated استُبدل بـ zone.deliveryFee */
   deliveryFee: number;
-  /** @deprecated في restaurantSettings — للتوافق مع بيانات قديمة فقط */
-  commissionPercent?: number;
   etaMinutes: number;
   coverGradient?: string;
   logoGradient?: string;

@@ -19,6 +19,7 @@ import { RestaurantCard } from "@/components/home/RestaurantCard";
 import { AppShell } from "@/components/layout/AppShell";
 import { useAppStore } from "@/store/useAppStore";
 import { useDataStore } from "@/store/useDataStore";
+import { formatPrice } from "@/constants/currency";
 
 /** تحية حسب وقت اليوم — لمسة حيّة بدل عنوان جامد */
 function greeting(): string {
@@ -51,7 +52,7 @@ function HomeSkeleton() {
 
 export default function HomePage() {
   const router = useRouter();
-  const { hasSeenOnboarding, restaurants, zones, selectedZoneId, setSelectedZoneId } = useAppStore();
+  const { hasSeenOnboarding, restaurants, dishes, zones, selectedZoneId, setSelectedZoneId } = useAppStore();
   const dataLoading = useDataStore((s) => s.loading);
   const dataError = useDataStore((s) => s.error);
   const reloadInitialData = useDataStore((s) => s.loadInitialData);
@@ -83,6 +84,24 @@ export default function HomePage() {
       );
     });
   }, [restaurants, query]);
+
+  const matchingDishes = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const activeRestaurants = new Set(
+      restaurants.filter((r) => r.active && r.acceptingOrders !== false).map((r) => r.id),
+    );
+    return dishes
+      .filter(
+        (d) =>
+          d.available !== false &&
+          activeRestaurants.has(d.restaurantId) &&
+          (d.name.toLowerCase().includes(q) ||
+            (d.description || "").toLowerCase().includes(q) ||
+            (d.category || "").toLowerCase().includes(q)),
+      )
+      .slice(0, 12);
+  }, [dishes, restaurants, query]);
 
   const featuredRestaurants = useMemo(
     () => restaurants.filter((r) => r.active && r.promoTag),
@@ -133,7 +152,7 @@ export default function HomePage() {
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="ابحث عن مطعم أو نوع الأكل…"
+          placeholder="ابحث عن مطعم أو طبق أو نوع الأكل…"
           className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-foreground-muted"
           aria-label="ابحث عن مطعم"
         />
@@ -205,16 +224,46 @@ export default function HomePage() {
             {isSearching ? (
               <div className="space-y-4">
                 <h2 className="text-lg font-bold text-foreground">نتائج البحث</h2>
-                {filteredRestaurants.length === 0 ? (
+                {matchingDishes.length > 0 && (
+                  <div>
+                    <h3 className="mb-2 text-xs font-bold text-foreground-muted">أطباق مطابقة</h3>
+                    <ul className="grid gap-2 sm:grid-cols-2">
+                      {matchingDishes.map((dish) => {
+                        const rest = restaurants.find((r) => r.id === dish.restaurantId);
+                        return (
+                          <li key={dish.id}>
+                            <a
+                              href={`/restaurant/${dish.restaurantId}`}
+                              className="glass flex items-center justify-between gap-3 rounded-xl p-3 text-right"
+                            >
+                              <span className="min-w-0">
+                                <span className="block truncate text-sm font-bold">{dish.name}</span>
+                                <span className="block truncate text-[11px] text-foreground-muted">
+                                  {rest?.name || "مطعم"} · {dish.category}
+                                </span>
+                              </span>
+                              <span className="shrink-0 text-sm font-extrabold text-primary">
+                                {formatPrice(Number(dish.price) || 0)}
+                              </span>
+                            </a>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                )}
+                {filteredRestaurants.length === 0 && matchingDishes.length === 0 ? (
                   <p className="glass rounded-2xl px-4 py-10 text-center text-sm text-foreground-muted">
-                    لا توجد مطاعم مطابقة حالياً.
+                    لا توجد مطاعم أو أطباق مطابقة حالياً.
                   </p>
                 ) : (
-                  <ul className="space-y-4">
-                    {filteredRestaurants.map((restaurant, index) => (
-                      <RestaurantCard key={restaurant.id} restaurant={restaurant} index={index} />
-                    ))}
-                  </ul>
+                  filteredRestaurants.length > 0 && (
+                    <ul className="space-y-4">
+                      {filteredRestaurants.map((restaurant, index) => (
+                        <RestaurantCard key={restaurant.id} restaurant={restaurant} index={index} />
+                      ))}
+                    </ul>
+                  )
                 )}
               </div>
             ) : (

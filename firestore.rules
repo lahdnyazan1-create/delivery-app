@@ -48,7 +48,13 @@ service cloud.firestore {
         // ✅ get() بمفتاح افتراضي: مقارنة الحقل مباشرةً تفشل إذا كان
         //    غائباً عن المستند (resource.data.x يرمي خطأ = رفض دائم).
         && request.resource.data.get('referralCode', null) == resource.data.get('referralCode', null)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'age', 'gender', 'address', 'locationLabel', 'lat', 'lng', 'updatedAt', 'fcmTokens', 'defaultAddressId']));
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'age', 'gender', 'address', 'locationLabel', 'lat', 'lng', 'updatedAt', 'fcmTokens', 'defaultAddressId', 'favoriteRestaurants', 'favoriteDishes'])
+        && request.resource.data.get('favoriteRestaurants', []) is list
+        && request.resource.data.get('favoriteRestaurants', []).size() <= 100
+        && request.resource.data.get('favoriteDishes', []) is list
+        && request.resource.data.get('favoriteDishes', []).size() <= 200
+        && request.resource.data.get('fcmTokens', []) is list
+        && request.resource.data.get('fcmTokens', []).size() <= 20));
 
       allow delete: if isAdmin();
 
@@ -192,7 +198,8 @@ service cloud.firestore {
     // ✅ الدفتر المالي: الأدمن أو صاحب المطعم — الكتابة للدوال فقط
     match /ledger/{entryId} {
       allow read: if isAdmin()
-        || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId));
+        || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId))
+        || (isSignedIn() && resource.data.driverId == request.auth.uid);
       allow write: if false;
     }
 
@@ -200,6 +207,12 @@ service cloud.firestore {
     match /settlements/{settlementId} {
       allow read: if isAdmin()
         || (isSignedIn() && resource.data.driverId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ✅ سجل تدقيق حذف الحسابات (بصمة UID بلا بيانات شخصية)
+    match /accountDeletions/{docId} {
+      allow read: if isAdmin();
       allow write: if false;
     }
 

@@ -61,6 +61,7 @@ export function ReportsTab() {
       restaurant: sum(last30, "restaurantNet"),
       driver: sum(last30, "driverEarnings"),
       cash: sum(last30, "cashCollected"),
+      short: sum(last30, "cashShortfall"),
     }),
     [last30],
   );
@@ -109,11 +110,12 @@ export function ReportsTab() {
               { label: "طلبات آخر 30 يوماً", value: totals.orders.toString() },
               { label: "المبيعات (GMV)", value: formatPrice(totals.gross) },
               { label: "عمولة المنصة", value: formatPrice(totals.commission) },
-              { label: "كاش محصّل", value: formatPrice(totals.cash) },
+              { label: "كاش محصّل", value: formatPrice(totals.cash), hint: `نقص تحصيل ${formatPrice(totals.short)}` },
             ].map((c) => (
               <div key={c.label} className="glass rounded-2xl p-4">
                 <p className="text-xs text-foreground-muted">{c.label}</p>
                 <p className="mt-1 text-2xl font-extrabold text-primary">{c.value}</p>
+                {c.hint && <p className="mt-1 text-[10px] text-foreground-muted">{c.hint}</p>}
               </div>
             ))}
           </div>
@@ -199,7 +201,10 @@ export function ReportsTab() {
           </div>
 
           <p className="text-[11px] leading-relaxed text-foreground-muted">
-            GMV هي قيمة الطلبات المسلّمة وليست إيراد المنصة. إيراد المنصة هو العمولة فقط.
+            GMV هي قيمة الطلبات المسلّمة (حسب deliveredAt) وليست إيراد المنصة.
+            إيراد المنصة هو العمولة فقط. أعداد «طلبات» محسوبة حسب تاريخ الإنشاء،
+            بينما المال محسوب حسب تاريخ التسليم — لذلك قد يختلف عدّ اليوم عن ماله
+            عند الطلبات العابرة لمنتصف الليل.
             {last7.length > 0 && (
               <> آخر 7 تقارير: {sum(last7, "ordersCount")} طلب، عمولة {formatPrice(sum(last7, "platformCommission"))}.</>
             )}
