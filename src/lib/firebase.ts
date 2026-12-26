@@ -3,6 +3,10 @@ import { getFirestore } from "firebase/firestore";
 import { getAuth } from "firebase/auth";
 import { getFunctions } from "firebase/functions";
 import { getStorage } from "firebase/storage";
+import {
+  initializeAppCheck,
+  ReCaptchaEnterpriseProvider,
+} from "firebase/app-check";
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
@@ -15,6 +19,19 @@ const firebaseConfig = {
 
 // تهيئة تطبيق Firebase ومنع التكرار
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
+
+// ✅ App Check اختياري: يُفعّل تلقائياً عند ضبط مفتاح reCAPTCHA Enterprise.
+const recaptchaSiteKey = process.env.NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY;
+if (recaptchaSiteKey && typeof window !== "undefined") {
+  try {
+    initializeAppCheck(app, {
+      provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey),
+      isTokenAutoRefreshEnabled: true,
+    });
+  } catch (error) {
+    console.warn("[app-check] تعذّرت التهيئة:", error);
+  }
+}
 
 export const db = getFirestore(app);
 export const auth = getAuth(app);

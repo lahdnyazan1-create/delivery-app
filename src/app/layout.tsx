@@ -1,5 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Cairo, Poppins } from "next/font/google";
+import "@fontsource-variable/cairo";
+import "@fontsource/poppins/400.css";
+import "@fontsource/poppins/500.css";
+import "@fontsource/poppins/600.css";
+import "@fontsource/poppins/700.css";
+import "@fontsource/poppins/800.css";
 import "./globals.css";
 import { AppInitializer } from "@/components/layout/AppInitializer";
 import { ServiceWorkerRegister } from "@/components/layout/ServiceWorkerRegister";
@@ -25,20 +30,6 @@ function App({ children }: { children: React.ReactNode }) {
   );
 }
 
-// 🎨 هوية دُغْري (Daghri): القاهرة للنص العربي + Poppins للاتيني —
-//    كلاهما مُعرَّفان كمتغيرات CSS فيستخدمهما مكدس الخط في tailwind.config
-const cairo = Cairo({
-  variable: "--font-cairo",
-  subsets: ["latin", "arabic"],
-  display: "swap",
-});
-
-const poppins = Poppins({
-  variable: "--font-poppins",
-  subsets: ["latin"],
-  weight: ["400", "500", "600", "700", "800"],
-  display: "swap",
-});
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://daghri.app"),
@@ -48,7 +39,23 @@ export const metadata: Metadata = {
   manifest: "/manifest.webmanifest",
   appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "دُغْري Daghri" },
   formatDetection: { telephone: false },
-  openGraph: { title: "دُغْري — Daghri | توصيل مباشر", description: "مطاعم محلية، تجربة دفع سلسة، وتتبع مباشر للطلب — دُغْري وأكثر.", type: "website", locale: "ar_AR" },
+  keywords: ["توصيل", "مطاعم", "فلسطين", "دُغْري", "Daghri", "delivery Palestine"],
+  robots: { index: true, follow: true },
+  openGraph: {
+    title: "دُغْري — Daghri | توصيل مباشر",
+    description: "مطاعم محلية، تجربة دفع سلسة، وتتبع مباشر للطلب — دُغْري وأكثر.",
+    type: "website",
+    locale: "ar_AR",
+    siteName: "دُغْري Daghri",
+    url: "/",
+    images: [{ url: "/icons/icon-512.png", width: 512, height: 512, alt: "دُغْري Daghri" }],
+  },
+  twitter: {
+    card: "summary",
+    title: "دُغْري — Daghri | توصيل مباشر",
+    description: "اطلب من أفضل المطاعم المحلية في فلسطين وتابع طلبك خطوة بخطوة.",
+    images: ["/icons/icon-512.png"],
+  },
   icons: { icon: [{ url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }], apple: [{ url: "/icons/apple-touch-icon.png", sizes: "180x180" }] },
 };
 
@@ -61,7 +68,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="ar" dir="rtl" className={`${cairo.variable} ${poppins.variable} h-full antialiased`}>
+    <html lang="ar" dir="rtl" className="h-full antialiased">
       <head>
         {/* ✅ استرجاع الثيم قبل الرسم — كي لا تومض الصفحة باللون الخاطئ */}
         <script

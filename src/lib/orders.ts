@@ -268,9 +268,28 @@ export async function requestCourierForOrder(
 }
 
 function extractErrorMessage(error: unknown, fallback: string): string {
-  if (error && typeof error === "object" && "message" in error) {
+  if (error && typeof error === "object") {
+    const code = (error as { code?: unknown }).code;
+    if (
+      code === "functions/unavailable" ||
+      code === "functions/deadline-exceeded" ||
+      code === "functions/internal" ||
+      code === "functions/unknown"
+    ) {
+      return "تعذّر الاتصال بالخادم — تحقق من الإنترنت وأعد المحاولة";
+    }
+    if (code === "functions/unauthenticated") {
+      return "انتهت الجلسة — سجّل الدخول من جديد";
+    }
     const msg = (error as { message?: unknown }).message;
-    if (typeof msg === "string" && msg.length > 0) return msg;
+    if (
+      typeof msg === "string" &&
+      msg.length > 0 &&
+      !msg.startsWith("Firebase:") &&
+      !msg.includes("functions/")
+    ) {
+      return msg;
+    }
   }
   return fallback;
 }

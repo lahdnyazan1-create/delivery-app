@@ -161,6 +161,7 @@ export const useAppStore = () => {
         // لزيادة موثوقية الموقع لدى المندوب، دون إجبار المستخدم على أي خطوة إضافية
         customerLat: user?.lat ?? null,
         customerLng: user?.lng ?? null,
+        idempotencyKey: useCartStore.getState().getCheckoutKey(),
       });
       if (result.ok) {
         clearCart();

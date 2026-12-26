@@ -94,3 +94,11 @@ serviceAccountKey.json
 # Functions
 functions/node_modules/project_context_report.txt
 merge.py
+
+# أدوات/مخرجات محلية (ملفات ضخمة أو مولّدة)
+.firebase/
+bundle-code.txt
+project_context.txt
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

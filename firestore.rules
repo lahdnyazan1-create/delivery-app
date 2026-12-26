@@ -27,9 +27,9 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      // ✅ المستخدم يقرأ ملفه، والأدمن الكل، وأي مستخدم مسجل يقرأ
-      //    ملفات المندوبين (للاتصال أثناء التوصيل — لا يعتمد على referralCode)
-      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin() || resource.data.role == 'courier');
+      // ✅ المستخدم يقرأ ملفه والأدمن يقرأ الكل فقط.
+      //    هاتف المندوب المطلوب للاتصال يُنسخ إلى مستند الطلب عبر الدالة.
+      allow read: if isSignedIn() && (request.auth.uid == userId || isAdmin());
 
       // ✅ إنشاء الملف الشخصي عند أول تسجيل دخول — قيود صارمة:
       //    المستخدم نفسه فقط، بدور customer حصراً. رقم الهاتف يُدخل يدوياً
@@ -45,7 +45,9 @@ service cloud.firestore {
       //    للعميل بتعيينه لاستطاع سائق انتحال كود سائق آخر وسرقة دعواته)
       allow update: if isAdmin() || (isSignedIn() && request.auth.uid == userId
         && request.resource.data.role == resource.data.role
-        && request.resource.data.referralCode == resource.data.referralCode
+        // ✅ get() بمفتاح افتراضي: مقارنة الحقل مباشرةً تفشل إذا كان
+        //    غائباً عن المستند (resource.data.x يرمي خطأ = رفض دائم).
+        && request.resource.data.get('referralCode', null) == resource.data.get('referralCode', null)
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'age', 'gender', 'address', 'locationLabel', 'lat', 'lng', 'updatedAt', 'fcmTokens']));
 
       allow delete: if isAdmin();
@@ -81,10 +83,9 @@ service cloud.firestore {
     match /banners/{id} { allow read: if true; allow write: if isAdmin(); }
     match /zones/{zoneId} { allow read: if true; allow write: if isAdmin(); }
 
-    // ✅ التقييمات الفعلية: قراءة عامة (لعرض المتوسط والتعليقات)، الكتابة
-    //    حصراً عبر rateOrder Cloud Function (Admin SDK يتجاوز القواعد)
-    //    — يضمن تقييماً واحداً لكل طلب مُسلَّم من صاحبه فقط
-    match /ratings/{ratingId} { allow read: if true; allow write: if false; }
+    // ✅ التقييمات: العرض العام يمر عبر getRestaurantRatings (الاسم فقط)،
+    //    والأدمن وحده يقرأ المستندات الخام (تحتوي userId).
+    match /ratings/{ratingId} { allow read: if isAdmin(); allow write: if false; }
     
     match /notifications/{notificationId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || (resource.data.audience == "couriers" && isCourier()) || isAdmin());
@@ -110,6 +111,20 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     
+    // ✅ الدفتر المالي: الأدمن أو صاحب المطعم — الكتابة للدوال فقط
+    match /ledger/{entryId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId));
+      allow write: if false;
+    }
+
+    // ✅ سجل تسويات المندوب: الأدمن أو المندوب نفسه
+    match /settlements/{settlementId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.driverId == request.auth.uid);
+      allow write: if false;
+    }
+
     // ✅ مجموعة IdempotencyKeys: كتابة من Cloud Functions فقط
     match /idempotencyKeys/{keyId} {
       allow read: if false;

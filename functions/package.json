@@ -14,13 +14,22 @@
   },
   "main": "lib/index.js",
   "dependencies": {
-    "firebase-admin": "^12.7.0",
-    "firebase-functions": "^5.1.1"
+    "firebase-admin": "13.10.0",
+    "firebase-functions": "7.4.1"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
-    "firebase-functions-test": "^3.3.0",
+    "firebase-functions-test": "4.0.0",
     "typescript": "^5.5.0"
   },
-  "private": true
+  "private": true,
+  "overrides": {
+    "@fastify/busboy": "3.2.7",
+    "protobufjs": "7.6.6",
+    "semver": "7.8.6",
+    "cross-spawn": "7.1.2",
+    "uuid": "11.1.1",
+    "fast-xml-parser": "5.12.2",
+    "@grpc/grpc-js": "1.14.5"
+  }
 }

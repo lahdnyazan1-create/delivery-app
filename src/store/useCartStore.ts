@@ -14,6 +14,10 @@ interface CartState {
   selectedZoneId: string | null;
   deliveryAddressDetails: string;
   orderNotes: string;
+  /** ✅ مفتاح ثابت لنفس نيّة الطلب — يمنع إنشاء طلبين */
+  checkoutKey: string | null;
+
+  getCheckoutKey: () => string;
 
   addToCart: (dishId: string, restaurantId: string, notes?: string, selectedAddons?: any[], quantity?: number) => { ok: boolean; message?: string; conflict?: boolean };
   replaceCartAndAdd: (dishId: string, restaurantId: string, notes?: string, selectedAddons?: any[], quantity?: number) => void;
@@ -38,6 +42,18 @@ export const useCartStore = create<CartState>()(
       selectedZoneId: null,
       deliveryAddressDetails: "",
       orderNotes: "",
+      checkoutKey: null,
+
+      getCheckoutKey: () => {
+        const existing = get().checkoutKey;
+        if (existing) return existing;
+        const key =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        set({ checkoutKey: key });
+        return key;
+      },
 
       addToCart: (dishId, restaurantId, notes = "", selectedAddons = [], quantity = 1) => {
         const state = get();
@@ -67,7 +83,7 @@ export const useCartStore = create<CartState>()(
       replaceCartAndAdd: (dishId, restaurantId, notes = "", selectedAddons = [], quantity = 1) => {
         // ✅ يجب تصفير النسبة أيضاً — إبقاؤها كان يعرض خصماً وهمياً على السلة
         //    الجديدة لا يعترف به الخادم وقت الطلب
-        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null });
+        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null, checkoutKey: null });
       },
 
       // ✅ الحذف/التعديل يُميّزان نسخ الطبق (ملاحظات/إضافات مختلفة) —
@@ -93,7 +109,7 @@ export const useCartStore = create<CartState>()(
         set({ cart: newCart });
       },
 
-      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null }); },
+      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null, checkoutKey: null }); },
 
       // ✅ التحقق يتم عبر checkPromo Cloud Function — لم تعد قائمة الأكواد
       //    تُقرأ من العميل إطلاقاً (خصوصية + استحالة التعداد)
@@ -133,6 +149,7 @@ export const useCartStore = create<CartState>()(
         selectedZoneId: state.selectedZoneId,
         deliveryAddressDetails: state.deliveryAddressDetails,
         orderNotes: state.orderNotes,
+        checkoutKey: state.checkoutKey,
       }),
     },
   ),

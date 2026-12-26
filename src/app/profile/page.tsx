@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -11,10 +11,15 @@ import {
   LogOut,
   LocateFixed,
   Bell,
+  MailCheck,
+  UserX,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useAppStore } from "@/store/useAppStore";
 import { enablePushNotifications } from "@/lib/push";
+import { deleteMyAccount, resendVerificationEmail } from "@/lib/account";
+import { auth } from "@/lib/firebase";
+import { useToastStore } from "@/store/useToastStore";
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -35,7 +40,34 @@ export default function ProfilePage() {
   const [geoMsg, setGeoMsg] = useState("");
   const [pushBusy, setPushBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState("");
+  const [verifyMsg, setVerifyMsg] = useState("");
+  const [emailVerified, setEmailVerified] = useState(true);
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const address = draftAddress ?? user?.address ?? "";
+
+  useEffect(() => {
+    setEmailVerified(auth.currentUser?.emailVerified ?? true);
+  }, [user?.uid]);
+
+  const handleDeleteAccount = async () => {
+    const confirmed = await useToastStore.getState().confirm({
+      title: "حذف الحساب نهائياً؟",
+      message:
+        "سيُحذف حسابك وبياناتك الشخصية، وتبقى سجلات الطلبات السابقة بلا اسم أو هاتف. لا يمكن التراجع.",
+      confirmText: "نعم، احذف حسابي",
+      danger: true,
+    });
+    if (!confirmed) return;
+    setDeleteBusy(true);
+    const result = await deleteMyAccount();
+    setDeleteBusy(false);
+    if (!result.ok) {
+      setGeoMsg(result.message);
+      return;
+    }
+    await logoutUser();
+    router.replace("/");
+  };
 
   const saveAddress = async () => {
     const result = await updateUserLocation({
@@ -127,6 +159,30 @@ export default function ProfilePage() {
         </button>
       )}
 
+      {isAuthenticated && !emailVerified && (
+        <div className="glass mb-5 space-y-2 rounded-2xl p-4" dir="rtl">
+          <p className="flex items-center gap-2 text-sm font-bold text-right">
+            <MailCheck className="size-4 text-accent" /> أكّد بريدك الإلكتروني
+          </p>
+          <p className="text-xs leading-5 text-foreground-muted">
+            تأكيد البريد يحمي حسابك ويُسهّل استعادته. أرسلنا رابطاً عند التسجيل،
+            ويمكنك طلب رابط جديد.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              const result = await resendVerificationEmail();
+              setVerifyMsg(result.message);
+              setEmailVerified(auth.currentUser?.emailVerified ?? false);
+            }}
+            className="no-select touch-target w-full rounded-xl bg-accent/15 py-2.5 text-xs font-bold text-accent"
+          >
+            إعادة إرسال رابط التأكيد
+          </button>
+          {verifyMsg && <p className="text-xs text-foreground-muted">{verifyMsg}</p>}
+        </div>
+      )}
+
       <div className="glass mb-5 space-y-3 rounded-2xl p-4" dir="rtl">
         <p className="text-sm font-bold text-right">عنوان التوصيل</p>
         <textarea
@@ -185,6 +241,26 @@ export default function ProfilePage() {
             {pushBusy ? "جارٍ التفعيل…" : "تفعيل الإشعارات 🔔"}
           </button>
           {pushMsg && <p className="text-xs text-accent">{pushMsg}</p>}
+        </div>
+      )}
+
+      {isAuthenticated && user?.role === "customer" && (
+        <div className="glass mb-5 rounded-2xl border border-danger/30 p-4" dir="rtl">
+          <p className="flex items-center gap-2 text-sm font-bold text-danger">
+            <UserX className="size-4" /> حذف الحساب
+          </p>
+          <p className="mt-1 text-xs leading-5 text-foreground-muted">
+            يحذف حسابك وبياناتك الشخصية نهائياً. تُجهَّل بياناتك في الطلبات
+            السابقة (بلا اسم/هاتف/عنوان) لأغراض السجلات المالية فقط.
+          </p>
+          <button
+            type="button"
+            onClick={handleDeleteAccount}
+            disabled={deleteBusy}
+            className="no-select touch-target mt-3 w-full rounded-xl border border-danger/40 bg-danger/10 py-2.5 text-xs font-bold text-danger disabled:opacity-60"
+          >
+            {deleteBusy ? "جارِ الحذف…" : "حذف حسابي نهائياً"}
+          </button>
         </div>
       )}
 

@@ -14,28 +14,44 @@ service firebase.storage {
         firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
+    // ✅ مالك المطعم أيضاً (كان الرفع للأدمن فقط)
+    function isRestaurantOwner(restaurantId) {
+      return isSignedIn() &&
+        firestore.get(/databases/(default)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+    }
+
+    // ✅ صورة طبق يملكها مالك مطعم الطبق
+    function ownsDish(dishId) {
+      let restaurantId = firestore.get(/databases/(default)/documents/dishes/$(dishId)).data.restaurantId;
+      return isRestaurantOwner(restaurantId);
+    }
+
     // صور المطاعم والمنتجات: قراءة عامة (لعرضها بالتطبيق للجميع)
     // وكتابة لأي مستخدم مسجّل دخول حالياً (يمكن تشديدها لاحقاً بـ custom
     // claims إن رغبت بحصرها بالأدمن فقط من السيرفر).
     match /restaurants/{restaurantId}/{fileName} {
       allow read: if true;
-      allow write: if isAdmin()
+      allow create, update: if (isAdmin() || isRestaurantOwner(restaurantId))
                    && request.resource.size < 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
+      // ✅ الحذف لا يمرّ عبر request.resource (يكون null)
+      allow delete: if isAdmin() || isRestaurantOwner(restaurantId);
     }
 
     match /dishes/{dishId}/{fileName} {
       allow read: if true;
-      allow write: if isAdmin()
+      allow create, update: if (isAdmin() || ownsDish(dishId))
                    && request.resource.size < 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdmin() || ownsDish(dishId);
     }
 
     match /banners/{bannerId}/{fileName} {
       allow read: if true;
-      allow write: if isAdmin()
+      allow create, update: if isAdmin()
                    && request.resource.size < 5 * 1024 * 1024
                    && request.resource.contentType.matches('image/.*');
+      allow delete: if isAdmin();
     }
   }
 }

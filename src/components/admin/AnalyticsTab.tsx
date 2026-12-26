@@ -30,6 +30,7 @@ export function AnalyticsTab() {
 
   const totalRevenue = orders
     .filter((o) => o.status === "Delivered")
+    // ✅ إجمالي قيمة الطلبات (GMV) — مستحق المطاعم = subtotal - discount
     .reduce((acc, curr) => acc + curr.total, 0);
 
   const activeOrders = orders.filter(

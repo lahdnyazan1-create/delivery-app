@@ -1,5 +1,9 @@
 /** @type {import('next').NextConfig} */
+// ✅ Next dev يحتاج eval لخرائط المصدر/HMR؛ الإنتاج لا يحتاجه إطلاقاً
+const devScriptSrc = process.env.NODE_ENV === "production" ? "" : " 'unsafe-eval'";
+
 const nextConfig = {
+  poweredByHeader: false,
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: [
@@ -11,10 +15,11 @@ const nextConfig = {
         protocol: "https",
         hostname: "*.googleusercontent.com",
       },
-      // ✅ روابط صور خارجية يضيفها الأدمن يدويا عبر ImageUploader
+      // ✅ نطاقات محدودة فقط — كان hostname: "**" يسمح باستخدام
+      //    /_next/image كبروكسي مفتوح لأي صورة على الإنترنت.
       {
         protocol: "https",
-        hostname: "**",
+        hostname: "*.firebasestorage.app",
       },
     ],
   },
@@ -44,10 +49,16 @@ const nextConfig = {
             // ✅ connect-src يشمل *.cloudfunctions.net — بدونه يُحجب الاتصال
             //    بكل Cloud Functions (placeOrder/checkPromo/rateOrder…)
             //    في الإنتاج ويفشل إنشاء الطلب مع رسالة CSP في الكونسول.
-            //    subdomain wildcard مطلوب لأن المنطقة جزء من النطاق:
+            //    subdomain wildcard مطلوب لأنها جزء من النطاق:
             //    europe-west1-<project>.cloudfunctions.net
+            //    الخطوط أصبحت محلية (Fontsource)، وأُضيفت object-src/base-uri/
+            //    frame-ancestors/form-action/worker-src. unsafe-eval للتطوير فقط.
             value:
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.google.com https://www.gstatic.com https://*.firebaseio.com; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' https: data:; connect-src 'self' https://*.googleapis.com https://*.cloudfunctions.net https://*.firebaseio.com wss://*.firebaseio.com https://www.google.com https://www.gstatic.com; frame-src https://www.google.com https://www.gstatic.com;",
+              `default-src 'self'; script-src 'self' 'unsafe-inline'${devScriptSrc} https://www.google.com https://www.gstatic.com https://*.firebaseio.com; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; font-src 'self' data:; connect-src 'self' https://*.googleapis.com https://*.cloudfunctions.net https://*.firebaseio.com wss://*.firebaseio.com https://*.firebaseapp.com https://www.google.com https://www.gstatic.com; frame-src 'self' https://www.google.com https://www.gstatic.com https://*.firebaseapp.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; worker-src 'self' blob:;`,
+          },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(), microphone=(), geolocation=(self), payment=()",
           },
         ],
       },

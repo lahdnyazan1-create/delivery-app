@@ -14,13 +14,11 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Phone, XCircle, Star } from "lucide-react";
-import { doc, getDoc } from "firebase/firestore";
 import { AppShell } from "@/components/layout/AppShell";
 import { OrderStageTracker } from "@/components/tracking/OrderStageTracker";
 import { RatingDialog } from "@/components/restaurant/RatingDialog";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
-import { db } from "@/lib/firebase";
 import { formatPrice } from "@/constants/currency";
 import type { OrderStatus } from "@/types/database";
 
@@ -73,17 +71,15 @@ export default function OrderTrackingPage() {
     }
   }, [activeOrder?.status, activeOrder?.id, activeOrder?.ratedAt]);
 
-  // ✅ جلب هاتف المندوب للاتصال به أثناء التوصيل (قراءة ملف سائق مسموحة
-  //    بالقواعد لأي مستخدم مسجل — استثناء كود الدعوة)
+  // ✅ هاتف المندوب ينسخه الخادم إلى مستند الطلب عند الاستلام، فلا حاجة
+  //    لقراءة ملف المندوب من العميل (كانت القواعد تسمح بقراءة هاتف كل المندوبين).
   useEffect(() => {
-    setCourierPhone(null);
-    const courierId = activeOrder?.courierId;
-    if (activeOrder?.status === "OutForDelivery" && courierId) {
-      getDoc(doc(db, "users", courierId))
-        .then((snap) => setCourierPhone(snap.data()?.phone || null))
-        .catch(() => setCourierPhone(null));
-    }
-  }, [activeOrder?.courierId, activeOrder?.status]);
+    setCourierPhone(
+      activeOrder?.status === "OutForDelivery"
+        ? activeOrder?.courierPhone || null
+        : null,
+    );
+  }, [activeOrder?.courierPhone, activeOrder?.status]);
 
   // ✅ إلغاء الطلب — الخادم يسمح للزبون صاحب الطلب بالإلغاء قبل التحضير
   const handleCancel = async () => {

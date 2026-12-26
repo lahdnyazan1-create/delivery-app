@@ -7,6 +7,8 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updateProfile,
+  sendPasswordResetEmail,
+  sendEmailVerification,
   type User as FirebaseUser,
 } from "firebase/auth";
 import { AppShell } from "@/components/layout/AppShell";
@@ -63,6 +65,8 @@ function LoginForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [resetMsg, setResetMsg] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
 
   const switchMode = (nextMode: "signin" | "signup") => {
     setMode(nextMode);
@@ -103,6 +107,26 @@ function LoginForm() {
     const safeNext = allowedPaths.some((p) => next.startsWith(p)) ? next : "/profile";
     router.replace(safeNext);
     return true;
+  };
+
+  /** إعادة تعيين كلمة السر — كان لا يوجد أي مسار لاستعادة الحساب */
+  const handleForgotPassword = async () => {
+    setError("");
+    setResetMsg("");
+    const target = email.trim().toLowerCase();
+    if (!target) {
+      setError("اكتب بريدك الإلكتروني أولاً ثم اضغط استعادة كلمة السر");
+      return;
+    }
+    setResetBusy(true);
+    try {
+      await sendPasswordResetEmail(auth, target);
+      setResetMsg("أرسلنا رابط إعادة تعيين كلمة السر إلى بريدك — تحقق من صندوق الوارد/المزعج");
+    } catch (err) {
+      setError(authErrorMessage(err));
+    } finally {
+      setResetBusy(false);
+    }
   };
 
   /** تسجيل الدخول — إيميل + كلمة سر فقط */
@@ -163,6 +187,8 @@ function LoginForm() {
       );
       // اسم العرض في Firebase Auth (يسهل إدارة الحسابات من الكونسول)
       await updateProfile(credential.user, { displayName: fullName.trim() }).catch(() => {});
+      // ✅ إرسال رابط تأكيد البريد
+      await sendEmailVerification(credential.user).catch(() => {});
 
       const done = await finishLogin(
         credential.user,
@@ -270,8 +296,17 @@ function LoginForm() {
             إظهار كلمة السر
           </label>
           {error && <p className="text-xs font-semibold text-danger">{error}</p>}
+          {resetMsg && <p className="text-xs font-semibold text-teal">{resetMsg}</p>}
           <button type="submit" disabled={loading} className="no-select touch-target w-full rounded-2xl bg-primary py-3.5 text-sm font-bold text-white disabled:opacity-60">
             {loading ? "جارِ الدخول..." : "دخول"}
+          </button>
+          <button
+            type="button"
+            onClick={handleForgotPassword}
+            disabled={resetBusy}
+            className="w-full text-center text-xs font-bold text-primary disabled:opacity-60"
+          >
+            {resetBusy ? "جارِ الإرسال…" : "نسيت كلمة السر؟"}
           </button>
           {/* ✅ إفصاح الموافقة على الشروط والسياسة — مطلوب لمراجعة Google */}
           <p className="text-center text-[11px] leading-relaxed text-foreground-muted">

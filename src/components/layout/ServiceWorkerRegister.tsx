@@ -17,6 +17,11 @@ export function ServiceWorkerRegister() {
         .catch((err) => console.warn("SW registration failed:", err));
     };
 
+    // ✅ ربط مستمع رسائل FCM في المقدمة منذ تحميل التطبيق
+    import("@/lib/push")
+      .then((m) => m.attachForegroundListener())
+      .catch(() => {});
+
     if (document.readyState === "complete") register();
     else {
       window.addEventListener("load", register, { once: true });

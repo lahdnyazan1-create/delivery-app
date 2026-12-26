@@ -46,6 +46,16 @@ export const fetchDishes = async (): Promise<Dish[]> => {
   return snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as Dish);
 };
 
+// ✅ أطباق مطعم واحد — تضمن اكتمال القائمة بغض النظر عن الحد العالمي
+export const fetchDishesForRestaurant = async (
+  restaurantId: string,
+): Promise<Dish[]> => {
+  const snap = await getDocs(
+    query(collection(db, "dishes"), where("restaurantId", "==", restaurantId)),
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Dish);
+};
+
 export const fetchDrivers = async (): Promise<Driver[]> => {
   const snapshot = await getDocs(collection(db, "drivers"));
   return snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as Driver);
@@ -200,9 +210,9 @@ export const subscribeCourierOrders = (
 export const subscribeAllOrders = (
   callback: (orders: Order[]) => void,
 ): Unsubscribe => {
-  // ✅ حد 100 — بث كامل مجموعة orders حياً كان يكلف ويعيد إرسال كل شيء
-  //    مع كل كتابة؛ لوحة الأدمن تحتاج الأحدث فقط (Pagination لاحقاً)
-  const q = query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(100));
+  // ✅ حد 500 (قابل للضبط) — الإحصاءات المالية كانت تُحسب من آخر 100 طلب فقط
+  const maxOrders = Number(process.env.NEXT_PUBLIC_MAX_LIVE_ORDERS) || 500;
+  const q = query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(maxOrders));
   return onSnapshot(
     q,
     (snapshot) => {

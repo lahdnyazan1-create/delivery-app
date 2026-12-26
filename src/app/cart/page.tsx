@@ -53,12 +53,8 @@ export default function CartPage() {
 
   const isAuthenticated = Boolean(user);
 
-  // ✅ إن لم تُختر منطقة بعد ووُجدت مناطق متاحة، اختر أول منطقة تلقائياً
-  useEffect(() => {
-    if (!selectedZoneId && zones.length > 0) {
-      setSelectedZoneId(zones[0].id);
-    }
-  }, [zones, selectedZoneId, setSelectedZoneId]);
+  // ✅ لا اختيار تلقائي لأول منطقة — كان يفرض رسم توصيل لم يوافق عليه
+  //    الزبون. الاختيار الآن صريح من الشرائح بالأسفل.
 
   // ✅ توحيد العنوان مع البروفايل: إن كان عند المستخدم عنوان محفوظ ولم يكتب
   // شيئاً بعد بهذه الجلسة، نعبّئه تلقائياً (يقدر يعدّله وقتها براحته)

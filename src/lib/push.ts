@@ -45,7 +45,12 @@ export async function enablePushNotifications(): Promise<{
   try {
     const messaging = getMessaging(app);
     const vapidKey = process.env.NEXT_PUBLIC_FCM_VAPID_KEY || undefined;
-    const swRegistration = await navigator.serviceWorker.ready;
+    // ✅ يجب تسجيل SW الإشعارات تحديداً — كان الكود يمرّر تسجيل /sw.js
+    //    (كاش PWA) إلى getToken، فلا يستقبل أحد رسائل الخلفية أصلاً.
+    const swRegistration = await navigator.serviceWorker.register(
+      "/firebase-messaging-sw.js",
+      { scope: "/firebase-cloud-messaging-push-scope" },
+    );
     const token = await getToken(messaging, {
       vapidKey,
       serviceWorkerRegistration: swRegistration,

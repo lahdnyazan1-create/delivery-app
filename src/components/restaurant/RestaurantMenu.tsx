@@ -26,6 +26,7 @@ import { CategoryBar } from "@/components/restaurant/CategoryBar";
 import { RestaurantRatings } from "@/components/restaurant/RestaurantRatings";
 import type { Dish, Restaurant } from "@/types/database";
 import { useAppStore } from "@/store/useAppStore";
+import { fetchDishesForRestaurant } from "@/lib/firestore";
 
 type RestaurantMenuProps = {
   id: string;
@@ -49,7 +50,30 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
   const restaurant = liveRestaurant ?? initialRestaurant;
 
   const liveMenu = getDishesByRestaurant(id);
-  const menu = liveMenu.length > 0 ? liveMenu : initialDishes;
+
+  // ✅ جلب أطباق هذا المطعم تحديداً مرة واحدة — يضمن اكتمال القائمة حتى لو
+  //    تجاوز عدد الأطباق الحد الأعلى للاشتراك العالمي.
+  const [remoteDishes, setRemoteDishes] = useState<Dish[]>([]);
+  useEffect(() => {
+    let alive = true;
+    fetchDishesForRestaurant(id)
+      .then((list) => {
+        if (alive) setRemoteDishes(list);
+      })
+      .catch((err) => console.warn("[menu] تعذّر جلب أطباق المطعم:", err));
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  // دمج المصادر مع تفضيل الحيّة (availability/السعر) ثم الجلب ثم SSR
+  const menu = useMemo(() => {
+    const byId = new Map<string, Dish>();
+    for (const dish of [...initialDishes, ...remoteDishes, ...liveMenu]) {
+      byId.set(dish.id, dish);
+    }
+    return Array.from(byId.values());
+  }, [initialDishes, remoteDishes, liveMenu]);
 
   // ✅ ترتيب الفئات: حسب أقدم طبق في كل فئة (createdAt) — يطابق الترتيب
   //    الذي بُني به المطبخ بدل الترتيب العشوائي لوثائق Firestore، ويسقط

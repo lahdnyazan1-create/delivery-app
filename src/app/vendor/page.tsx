@@ -49,7 +49,11 @@ function VendorDashboardContent() {
     ),
     [orders, todayStart],
   );
-  const todayRevenue = todayOrders.reduce((sum, o) => sum + o.total, 0);
+  // ✅ صافي مستحق المطعم = المجموع الفرعي - الخصم، بدون رسوم التوصيل
+  const todayRevenue = todayOrders.reduce(
+    (sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discount || 0)),
+    0,
+  );
   const todayNewCount = orders.filter(
     (o) => (o.createdAt || 0) >= todayStart && o.status !== "Cancelled",
   ).length;

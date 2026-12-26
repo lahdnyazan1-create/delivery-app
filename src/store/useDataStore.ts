@@ -38,6 +38,12 @@ interface DataState {
   getZone: (zoneId: string) => Zone | undefined;
 }
 
+// ✅ حدود قابلة للضبط عبر متغيرات البيئة بدل أرقام ثابتة
+const LIVE_LIMITS = {
+  restaurants: Number(process.env.NEXT_PUBLIC_MAX_LIVE_RESTAURANTS) || 200,
+  dishes: Number(process.env.NEXT_PUBLIC_MAX_LIVE_DISHES) || 1000,
+};
+
 export const useDataStore = create<DataState>((set, get) => ({
   restaurants: [],
   dishes: [],
@@ -73,7 +79,10 @@ export const useDataStore = create<DataState>((set, get) => ({
     const unsubs: Unsubscribe[] = [];
 
     try {
-      const restaurantsQuery = query(collection(db, "restaurants"), limit(50));
+      const restaurantsQuery = query(
+        collection(db, "restaurants"),
+        limit(LIVE_LIMITS.restaurants),
+      );
       unsubs.push(
         onSnapshot(
           restaurantsQuery,
@@ -87,7 +96,10 @@ export const useDataStore = create<DataState>((set, get) => ({
         ),
       );
 
-      const dishesQuery = query(collection(db, "dishes"), limit(200));
+      const dishesQuery = query(
+        collection(db, "dishes"),
+        limit(LIVE_LIMITS.dishes),
+      );
       unsubs.push(
         onSnapshot(
           dishesQuery,

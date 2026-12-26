@@ -88,6 +88,10 @@ export interface Zone {
   id: string;
   name: string;
   deliveryFee: number;
+  /** حد أدنى اختياري لقيمة الطلب قبل التوصيل — يفرضه السيرفر */
+  minOrder?: number;
+  /** معرّفات المطاعم التي تخدمها المنطقة — فارغ/غائب = كل المطاعم */
+  restaurantIds?: string[];
   estimatedMinutes?: number;
   active: boolean;
   createdAt?: number;
@@ -148,6 +152,9 @@ export interface Order {
   promoCode?: string | null;
   status: OrderStatus;
   courierId?: string | null;
+  /** ينسخهما updateOrderStatus من ملف المندوب عند الاستلام — للاتصال به */
+  courierName?: string | null;
+  courierPhone?: string | null;
   driver?: Driver | null;
   createdAt: number;
   updatedAt?: number;
@@ -188,6 +195,8 @@ export interface PromoCode {
   percentOff: number;
   active: boolean;
   usedBy?: string[];
+  /** اختياري — Timestamp انتهاء صلاحية الكود */
+  expiresAt?: unknown;
 }
 
 export interface CartItem {
