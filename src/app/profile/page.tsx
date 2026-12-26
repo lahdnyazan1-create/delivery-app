@@ -14,6 +14,7 @@ import {
   MailCheck,
   UserX,
   MessageCircle,
+  LifeBuoy,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { useAppStore } from "@/store/useAppStore";
@@ -249,6 +250,22 @@ export default function ProfilePage() {
           </button>
           {pushMsg && <p className="text-xs text-accent">{pushMsg}</p>}
         </div>
+      )}
+
+      {isAuthenticated && (
+        <Link
+          href="/support"
+          className="glass no-select mb-3 flex items-center justify-between gap-3 rounded-2xl border border-primary/30 p-4"
+          dir="rtl"
+        >
+          <span className="flex items-center gap-2 text-sm font-bold">
+            <LifeBuoy className="size-4 text-primary" /> الدعم والشكاوى
+          </span>
+          <span className="flex items-center gap-1 text-xs text-foreground-muted">
+            تذكرة موثّقة ومتابعة
+            <ChevronRight className="size-4" />
+          </span>
+        </Link>
       )}
 
       {isAuthenticated && whatsappUrl(SUPPORT_WHATSAPP, "مرحباً، أحتاج مساعدة في تطبيق دُغْري") && (

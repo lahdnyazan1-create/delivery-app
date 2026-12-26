@@ -31,6 +31,7 @@ import { CustomersTab } from "@/components/admin/CustomersTab";
 import { AnalyticsTab } from "@/components/admin/AnalyticsTab";
 import { FinanceTab } from "@/components/admin/FinanceTab";
 import { ReportsTab } from "@/components/admin/ReportsTab";
+import { SupportTab } from "@/components/admin/SupportTab";
 
 function AdminDashboardContent() {
   const { restaurants, orders } = useAppStore();
@@ -48,6 +49,7 @@ function AdminDashboardContent() {
     | "analytics"
     | "finance"
     | "reports"
+    | "support"
   >("orders");
 
   return (
@@ -175,6 +177,17 @@ function AdminDashboardContent() {
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("support")}
+            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+              activeTab === "support"
+                ? "bg-primary font-bold text-white"
+                : "text-foreground-muted hover:text-foreground"
+            }`}
+          >
+            الدعم
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("reports")}
             className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
               activeTab === "reports"
@@ -210,6 +223,7 @@ function AdminDashboardContent() {
       {activeTab === "analytics" && <AnalyticsTab />}
       {activeTab === "finance" && <FinanceTab />}
       {activeTab === "reports" && <ReportsTab />}
+      {activeTab === "support" && <SupportTab />}
     </div>
   );
 }

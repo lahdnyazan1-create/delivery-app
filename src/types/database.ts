@@ -376,3 +376,40 @@ export interface Banner {
   order: number;
   active: boolean;
 }
+
+// ============================================================================
+// ✅ مركز الدعم — لا كتابة مباشرة من العميل؛ القراءة عبر القواعد فقط.
+// ============================================================================
+
+export type SupportCategory = "order" | "payment" | "account" | "restaurant" | "other";
+export type SupportStatus = "open" | "in_progress" | "resolved" | "closed";
+
+export interface SupportTicket {
+  id: string;
+  ticketId?: string;
+  userId: string;
+  userName?: string;
+  userRole?: string;
+  orderId?: string | null;
+  category: SupportCategory;
+  subject: string;
+  status: SupportStatus;
+  priority?: "normal" | "high";
+  lastMessage?: string;
+  lastMessageAt?: number;
+  lastMessageByRole?: string;
+  unreadForAdmin?: number;
+  unreadForCustomer?: number;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface SupportMessage {
+  id: string;
+  ticketId?: string;
+  senderId: string;
+  senderRole: string;
+  senderName?: string;
+  body: string;
+  createdAt: number;
+}

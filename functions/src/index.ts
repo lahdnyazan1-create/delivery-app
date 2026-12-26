@@ -2519,3 +2519,267 @@ export const releaseScheduledOrders = onSchedule(
     console.log(`[scheduled] released ${released}/${due.size}`);
   },
 );
+
+// ============================================================================
+// ✅ مركز الدعم والشكاوى — تذاكر حقيقية (قراءة فقط للعميل عبر القواعد،
+//    وكل كتابة تمر من هذه الدوال). لا رسائل من المتصفح مباشرة.
+// ============================================================================
+
+const SUPPORT_CATEGORIES = ["order", "payment", "account", "restaurant", "other"];
+const SUPPORT_OPEN_STATUSES = ["open", "in_progress"];
+const SUPPORT_ALL_STATUSES = ["open", "in_progress", "resolved", "closed"];
+
+async function notifyAdminsAboutSupport(
+  ticketId: string,
+  eventSuffix: string,
+  title: string,
+  body: string,
+) {
+  try {
+    const admins = await db
+      .collection("users")
+      .where("role", "==", "admin")
+      .limit(20)
+      .get();
+    await Promise.all(
+      admins.docs.map((adminDoc) =>
+        notifyOnce(
+          `support_${ticketId}_${eventSuffix}_${adminDoc.id}`,
+          adminDoc.id,
+          title,
+          body,
+          "support_ticket",
+          ticketId,
+          { title, body, data: { url: "/admin", tag: `support-${ticketId}` } },
+        ),
+      ),
+    );
+  } catch (e) {
+    console.warn("فشل إشعار إدارة الدعم:", e);
+  }
+}
+
+export const createSupportTicket = onCall(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    assertRateLimit(uid, "createSupportTicket", 5, 10 * 60_000);
+
+    const data = request.data || {};
+    const category = typeof data.category === "string" ? data.category : "other";
+    if (!SUPPORT_CATEGORIES.includes(category)) {
+      throw new HttpsError("invalid-argument", "تصنيف التذكرة غير صالح");
+    }
+    const subject = typeof data.subject === "string" ? data.subject.trim().slice(0, 120) : "";
+    const message = typeof data.message === "string" ? data.message.trim().slice(0, 2000) : "";
+    const orderId = typeof data.orderId === "string" && data.orderId ? data.orderId : null;
+    if (subject.length < 3) throw new HttpsError("invalid-argument", "اكتب عنواناً واضحاً للمشكلة");
+    if (message.length < 5) throw new HttpsError("invalid-argument", "اكتب تفاصيل المشكلة");
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (!userSnap.exists) throw new HttpsError("not-found", "المستخدم غير موجود");
+    const userData = userSnap.data()!;
+
+    if (orderId) {
+      const orderSnap = await db.doc(`orders/${orderId}`).get();
+      if (!orderSnap.exists || orderSnap.data()?.userId !== uid) {
+        throw new HttpsError("permission-denied", "لا يمكنك ربط تذكرة بطلب لا يخصك");
+      }
+    }
+
+    const now = Timestamp.now();
+    const ticketRef = db.collection("supportTickets").doc();
+    const messageRef = ticketRef.collection("messages").doc();
+    const ticket = {
+      ticketId: ticketRef.id,
+      userId: uid,
+      userName: userData.displayName || userData.email || "زبون",
+      userRole: userData.role || "customer",
+      orderId,
+      category,
+      subject,
+      status: "open",
+      priority: category === "payment" || category === "order" ? "high" : "normal",
+      lastMessage: message.slice(0, 160),
+      lastMessageAt: now,
+      lastMessageByRole: userData.role || "customer",
+      unreadForAdmin: 1,
+      unreadForCustomer: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const batch = db.batch();
+    batch.set(ticketRef, ticket);
+    batch.set(messageRef, {
+      ticketId: ticketRef.id,
+      senderId: uid,
+      senderRole: userData.role || "customer",
+      senderName: userData.displayName || "زبون",
+      body: message,
+      createdAt: now,
+    });
+    await batch.commit();
+
+    await notifyAdminsAboutSupport(
+      ticketRef.id,
+      "created",
+      "تذكرة دعم جديدة 🎫",
+      `${ticket.userName}: ${subject}`,
+    );
+
+    return { ok: true, ticketId: ticketRef.id };
+  },
+);
+
+export const replySupportTicket = onCall(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    assertRateLimit(uid, "replySupportTicket", 30, 60_000);
+
+    const data = request.data || {};
+    const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
+    const body = typeof data.message === "string" ? data.message.trim().slice(0, 2000) : "";
+    if (!ticketId) throw new HttpsError("invalid-argument", "معرّف التذكرة مطلوب");
+    if (body.length < 1) throw new HttpsError("invalid-argument", "اكتب رسالة");
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    const userData = userSnap.data() || {};
+    const isAdminReply = userData.role === "admin";
+    const ticketRef = db.doc(`supportTickets/${ticketId}`);
+    const ticketSnap = await ticketRef.get();
+    if (!ticketSnap.exists) throw new HttpsError("not-found", "التذكرة غير موجودة");
+    const ticket = ticketSnap.data()!;
+    if (!isAdminReply && ticket.userId !== uid) {
+      throw new HttpsError("permission-denied", "ليست تذكرتك");
+    }
+
+    const now = Timestamp.now();
+    const messageRef = ticketRef.collection("messages").doc();
+    const update: Record<string, any> = {
+      lastMessage: body.slice(0, 160),
+      lastMessageAt: now,
+      lastMessageByRole: userData.role || "customer",
+      updatedAt: now,
+    };
+    if (isAdminReply) {
+      update.unreadForCustomer = FieldValue.increment(1);
+      update.unreadForAdmin = 0;
+      if (ticket.status === "open") update.status = "in_progress";
+    } else {
+      update.unreadForAdmin = FieldValue.increment(1);
+      update.unreadForCustomer = 0;
+      if (!SUPPORT_OPEN_STATUSES.includes(ticket.status)) update.status = "open";
+    }
+
+    const batch = db.batch();
+    batch.set(messageRef, {
+      ticketId,
+      senderId: uid,
+      senderRole: userData.role || "customer",
+      senderName: userData.displayName || (isAdminReply ? "الدعم" : "زبون"),
+      body,
+      createdAt: now,
+    });
+    batch.update(ticketRef, update);
+    await batch.commit();
+
+    if (isAdminReply) {
+      await notifyOnce(
+        `support_${ticketId}_${messageRef.id}_customer`,
+        ticket.userId,
+        "رد جديد من الدعم 💬",
+        body.slice(0, 120),
+        "support_reply",
+        ticketId,
+        {
+          title: "رد جديد من الدعم 💬",
+          body: body.slice(0, 120),
+          data: { url: "/support", tag: `support-${ticketId}` },
+        },
+      );
+    } else {
+      await notifyAdminsAboutSupport(
+        ticketId,
+        `${messageRef.id}_reply`,
+        "رسالة جديدة في تذكرة دعم 💬",
+        `${ticket.subject}: ${body.slice(0, 100)}`,
+      );
+    }
+
+    return { ok: true, messageId: messageRef.id };
+  },
+);
+
+export const updateSupportTicketStatus = onCall(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    assertRateLimit(uid, "updateSupportTicketStatus", 30, 60_000);
+
+    const data = request.data || {};
+    const ticketId = typeof data.ticketId === "string" ? data.ticketId : "";
+    const status = typeof data.status === "string" ? data.status : "";
+    if (!ticketId || !SUPPORT_ALL_STATUSES.includes(status)) {
+      throw new HttpsError("invalid-argument", "بيانات الحالة غير صالحة");
+    }
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (userSnap.data()?.role !== "admin") {
+      throw new HttpsError("permission-denied", "الإدارة فقط");
+    }
+
+    const ticketRef = db.doc(`supportTickets/${ticketId}`);
+    const ticketSnap = await ticketRef.get();
+    if (!ticketSnap.exists) throw new HttpsError("not-found", "التذكرة غير موجودة");
+    const ticket = ticketSnap.data()!;
+    if (ticket.status === status) return { ok: true, duplicate: true };
+
+    const now = Timestamp.now();
+    const statusLabelsAr: Record<string, string> = {
+      open: "مفتوحة",
+      in_progress: "قيد المعالجة",
+      resolved: "تم الحل",
+      closed: "مغلقة",
+    };
+    const messageRef = ticketRef.collection("messages").doc();
+    const batch = db.batch();
+    batch.update(ticketRef, {
+      status,
+      updatedAt: now,
+      lastMessage: `تم تغيير حالة التذكرة إلى: ${statusLabelsAr[status]}`,
+      lastMessageAt: now,
+      lastMessageByRole: "system",
+      unreadForCustomer: FieldValue.increment(1),
+    });
+    batch.set(messageRef, {
+      ticketId,
+      senderId: "system",
+      senderRole: "system",
+      senderName: "النظام",
+      body: `تم تغيير حالة التذكرة إلى: ${statusLabelsAr[status]}`,
+      createdAt: now,
+    });
+    await batch.commit();
+
+    await notifyOnce(
+      `support_${ticketId}_status_${status}`,
+      ticket.userId,
+      "تحديث على تذكرة الدعم 🎫",
+      `حالة تذكرتك «${ticket.subject}» أصبحت: ${statusLabelsAr[status]}`,
+      "support_status",
+      ticketId,
+      {
+        title: "تحديث على تذكرة الدعم 🎫",
+        body: `حالة تذكرتك أصبحت: ${statusLabelsAr[status]}`,
+        data: { url: "/support", tag: `support-${ticketId}` },
+      },
+    );
+
+    return { ok: true };
+  },
+);

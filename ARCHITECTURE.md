@@ -17,7 +17,7 @@ Firebase Auth + Firestore + Storage + FCM + Cloud Functions v2 في
 `dishes`, `zones`, `promoCodes`, `orders`, `orderBoard`, `drivers`,
 `driverWallets`, `restaurantWallets`, `platformWallet`, `platformSettings`,
 `ledger`, `settlements`, `restaurantPayouts`, `ratings`, `notifications`,
-`idempotencyKeys`, `reports`, `accountDeletions`.
+`idempotencyKeys`, `reports`, `accountDeletions`, `supportTickets/{id}/messages`.
 
 ## الحدود الأمنية
 - القراءة العامة: مطاعم/أطباق/فئات/بانرات/مناطق فقط.
@@ -25,6 +25,7 @@ Firebase Auth + Firestore + Storage + FCM + Cloud Functions v2 في
 - `orderBoard`: مندوب للطلبات الجاهزة أو دعوة موجهة؛ بلا PII.
 - `ledger`: أدمن، مالك المطعم لقيوده، مندوب لقيود تسويته.
 - `restaurantSettings`: أدمن/مالك فقط.
+- `supportTickets`: صاحب التذكرة أو الأدمن؛ الرسائل بنفس القيد؛ الكتابة من الدوال.
 - الكتابة المالية من الدوال فقط.
 
 ## قرارات

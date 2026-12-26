@@ -154,6 +154,23 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    // ✅ مركز الدعم: العميل يقرأ تذاكره فقط والإدارة الكل؛ كل كتابة عبر
+    //    Cloud Functions (Admin SDK) وليست من المتصفح.
+    match /supportTickets/{ticketId} {
+      allow read: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdmin()
+      );
+      allow create, update, delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn() && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
+        );
+        allow write: if false;
+      }
+    }
+
     // ✅ لوحة الطلبات المتاحة للمناديب — بيانات مُجرَّدة فقط بلا اسم/هاتف/
     //    عنوان/إحداثيات الزبون. تُنشأ وتُحذف من Cloud Functions حصراً.
     match /orderBoard/{orderId} {
