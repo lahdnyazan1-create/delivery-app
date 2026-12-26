@@ -199,6 +199,7 @@ export interface Settlement {
 export type PaymentMethod = "CASH"; // ✅ الدفع عند الاستلام فقط خلال الـ 3 سنوات الأولى
 
 export type OrderStatus =
+  | "Scheduled"
   | "Pending"
   | "Accepted"
   | "Preparing"
@@ -208,6 +209,7 @@ export type OrderStatus =
   | "Cancelled";
 
 export const STATUS_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
+  Scheduled: ["Pending", "Cancelled"], // Pending يُحرَّر آلياً من الخادم
   Pending: ["Accepted", "Cancelled"],
   Accepted: ["Preparing", "Cancelled"],
   Preparing: ["Ready", "Cancelled"], // ✅ المطعم يمكنه الإلغاء حتى مرحلة Ready
@@ -286,6 +288,9 @@ export interface Order {
   createdAt: number;
   updatedAt?: number;
   etaMinutes?: number;
+  /** طلب مجدول: وقت التوصيل المطلوب ووقت تحريره للمطبخ (ms) */
+  scheduledFor?: number | null;
+  scheduledReleaseAt?: number | null;
   customerName: string;
   customerPhone: string;
   deliveryAddress: string;

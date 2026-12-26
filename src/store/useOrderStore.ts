@@ -45,6 +45,7 @@ interface OrderState {
     customerLat?: number | null;
     customerLng?: number | null;
     idempotencyKey?: string;
+    scheduledFor?: number | null;
   }) => Promise<{ ok: boolean; orderId?: string; message?: string }>;
   updateOrderStatus: (
     orderId: string,
@@ -130,6 +131,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     customerLat,
     customerLng,
     idempotencyKey,
+    scheduledFor,
   }) => {
     if (!restaurantId) return { ok: false, message: "لم يتم تحديد مطعم" };
 
@@ -144,6 +146,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       customerLat,
       customerLng,
       idempotencyKey,
+      scheduledFor,
     });
 
     if (!result.ok) return { ok: false, message: result.message };

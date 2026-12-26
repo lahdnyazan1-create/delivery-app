@@ -13,7 +13,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Minus, Plus, Trash2, MapPin, Check, LocateFixed } from "lucide-react";
+import { Minus, Plus, Trash2, MapPin, Check, LocateFixed, CalendarClock } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { AppShell } from "@/components/layout/AppShell";
 import { SwipeButton } from "@/components/checkout/SwipeButton";
@@ -22,6 +22,13 @@ import { useCartStore } from "@/store/useCartStore";
 import { formatPrice } from "@/constants/currency";
 import { fetchAddresses, formatSavedAddress } from "@/lib/addresses";
 import type { SavedAddress } from "@/types/database";
+import { isWithinOpeningHours } from "@/lib/openingHours";
+
+function toLocalInputValue(ms: number): string {
+  const d = new Date(ms);
+  const local = new Date(ms - d.getTimezoneOffset() * 60_000);
+  return local.toISOString().slice(0, 16);
+}
 
 export default function CartPage() {
   const router = useRouter();
@@ -54,6 +61,10 @@ export default function CartPage() {
   const [promoInput, setPromoInput] = useState("");
   const [promoMsg, setPromoMsg] = useState("");
   const [checkoutError, setCheckoutError] = useState("");
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [scheduledLocal, setScheduledLocal] = useState(() =>
+    toLocalInputValue(Date.now() + 60 * 60_000),
+  );
 
   const isAuthenticated = Boolean(user);
 
@@ -119,7 +130,25 @@ export default function CartPage() {
   };
 
   const handleConfirm = async () => {
-    const result = await placeOrder();
+    let scheduledFor: number | null = null;
+    if (scheduleEnabled) {
+      const ms = new Date(scheduledLocal).getTime();
+      if (!Number.isFinite(ms) || ms < Date.now() + 45 * 60_000) {
+        setCheckoutError("اختر وقتاً بعد 45 دقيقة على الأقل");
+        return false;
+      }
+      scheduledFor = ms;
+      const restaurant = cartRestaurantId ? getRestaurant(cartRestaurantId) : null;
+      if (
+        restaurant &&
+        restaurant.openingHours &&
+        !isWithinOpeningHours(restaurant.openingHours, new Date(ms))
+      ) {
+        setCheckoutError("الوقت المختار خارج ساعات عمل المطعم");
+        return false;
+      }
+    }
+    const result = await placeOrder(undefined, scheduledFor);
     if (!result.ok) {
       setCheckoutError(result.message || "");
       return false;
@@ -373,6 +402,37 @@ export default function CartPage() {
                   </p>
                 )}
               </>
+            )}
+          </div>
+
+          <div className="glass mb-5 rounded-3xl p-4">
+            <label className="flex items-center justify-between gap-3 text-xs font-bold text-foreground-muted">
+              <span className="flex items-center gap-2">
+                <CalendarClock className="size-4 text-primary" /> جدولة الطلب
+              </span>
+              <input
+                type="checkbox"
+                checked={scheduleEnabled}
+                onChange={(e) => setScheduleEnabled(e.target.checked)}
+              />
+            </label>
+            {scheduleEnabled && (
+              <div className="mt-3 space-y-2">
+                <input
+                  type="datetime-local"
+                  value={scheduledLocal}
+                  min={toLocalInputValue(Date.now() + 45 * 60_000)}
+                  max={toLocalInputValue(Date.now() + 7 * 24 * 60 * 60_000)}
+                  onChange={(e) => setScheduledLocal(e.target.value)}
+                  className="w-full rounded-xl border border-glass-border bg-secondary px-3 py-2.5 text-sm outline-none"
+                  aria-label="وقت التوصيل المطلوب"
+                />
+                <p className="text-[11px] leading-relaxed text-foreground-muted">
+                  الحد الأدنى 45 دقيقة، والحد الأقصى 7 أيام. يُحرَّر الطلب
+                  للمطبخ تلقائياً قبل الموعد حسب وقت التحضير، ولا يُقبل خارج
+                  ساعات عمل المطعم.
+                </p>
+              </div>
             )}
           </div>
 

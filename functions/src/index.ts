@@ -51,6 +51,7 @@ interface PlaceOrderInput {
   zoneId: string; deliveryAddressDetails: string; orderNotes?: string;
   customerLat?: number | null; customerLng?: number | null;
   referralCode?: string | null; // ✅ كود دعوة الشوفير
+  scheduledFor?: number | null; // وقت التوصيل المطلوب (ms) — اختياري
 }
 
 // ✅ حد أقصى للكمية لمنع الطلبات غير المنطقية
@@ -180,7 +181,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
     assertRateLimit(uid, "placeOrder", 8, 60_000);
 
-    const { restaurantId, items, promoCode, idempotencyKey, zoneId, deliveryAddressDetails, orderNotes, referralCode } = request.data || {};
+    const { restaurantId, items, promoCode, idempotencyKey, zoneId, deliveryAddressDetails, orderNotes, referralCode, scheduledFor } = request.data || {};
     if (typeof restaurantId !== "string" || !restaurantId
         || typeof zoneId !== "string" || !zoneId
         || !Array.isArray(items) || items.length === 0) {
@@ -201,6 +202,22 @@ export const placeOrder = onCall<PlaceOrderInput>(
     if (promoCode !== undefined && promoCode !== null
         && (typeof promoCode !== "string" || promoCode.length > 40)) {
       throw new HttpsError("invalid-argument", "كود الخصم غير صالح");
+    }
+
+    // ✅ طلب مجدول: 45 دقيقة على الأقل، 7 أيام كحد أقصى، وداخل ساعات المطعم
+    let scheduledMs: number | null = null;
+    if (scheduledFor !== undefined && scheduledFor !== null && scheduledFor !== 0) {
+      scheduledMs = Number(scheduledFor);
+      const nowMs = Date.now();
+      if (!Number.isFinite(scheduledMs)) {
+        throw new HttpsError("invalid-argument", "وقت الجدولة غير صالح");
+      }
+      if (scheduledMs < nowMs + 45 * 60_000) {
+        throw new HttpsError("failed-precondition", "أقرب وقت للطلب المجدول بعد 45 دقيقة");
+      }
+      if (scheduledMs > nowMs + 7 * 24 * 60 * 60_000) {
+        throw new HttpsError("failed-precondition", "لا يمكن الجدولة لأكثر من 7 أيام");
+      }
     }
 
     // ✅ التحقق من صحة إحداثيات GPS
@@ -272,10 +289,15 @@ export const placeOrder = onCall<PlaceOrderInput>(
       if (restaurantSnap.data()?.acceptingOrders === false) {
         throw new HttpsError("failed-precondition", "المطعم أوقف استقبال الطلبات مؤقتاً — جرّب لاحقاً");
       }
-      if (!isWithinOpeningHours(restaurantSnap.data()?.openingHours)) {
+      if (!isWithinOpeningHours(
+        restaurantSnap.data()?.openingHours,
+        scheduledMs ? new Date(scheduledMs) : new Date(),
+      )) {
         throw new HttpsError(
           "failed-precondition",
-          "المطعم خارج ساعات العمل حالياً — جرّب في وقت آخر",
+          scheduledMs
+            ? "الوقت المختار خارج ساعات عمل المطعم"
+            : "المطعم خارج ساعات العمل حالياً — جرّب في وقت آخر",
         );
       }
       const restaurant = restaurantSnap.data()!;
@@ -398,16 +420,25 @@ export const placeOrder = onCall<PlaceOrderInput>(
       const total = Math.max(0, subtotal - discount) + deliveryFee;
       const orderRef = db.collection("orders").doc();
       const now = Timestamp.now();
+      const orderStatus = scheduledMs ? "Scheduled" : "Pending";
+      const scheduledReleaseAt = scheduledMs
+        ? Math.max(
+            Date.now() + 5 * 60_000,
+            scheduledMs - ((Number(restaurant.etaMinutes) || 25) + 15) * 60_000,
+          )
+        : null;
 
       // ✅ الإصلاح: إضافة paymentMethod و customerLat/customerLng للطلب
       // ✅ إضافة preferredCourierId للطلب
       const newOrder = {
         id: orderRef.id,
         restaurantId, restaurantName: restaurant.name, items: orderItems, subtotal, discount, deliveryFee, total,
-        promoCode: validatedPromoCode, status: "Pending", createdAt: now, updatedAt: now,
+        promoCode: validatedPromoCode, status: orderStatus, createdAt: now, updatedAt: now,
+        scheduledFor: scheduledMs ? scheduledMs : null,
+        scheduledReleaseAt,
         zoneName: zone.name || null,
         paymentStatus: "unpaid", // ✅ لا يصبح مدفوعاً إلا بتحصيل فعلي عند التسليم
-        statusHistory: [{ status: "Pending", at: now, by: uid, role: "customer" }],
+        statusHistory: [{ status: orderStatus, at: now, by: uid, role: "customer" }],
         // ✅ التسجيل الجديد بالبريد: الهاتف يُدخل يدوياً وقد يغيب أو يتأخر
         //    على الحسابات القديمة — الاسم يسقط للبريد ثم للهاتف كخيار أخير
         customerName: userData.displayName || userData.email || userData.phone || "زبون",
@@ -419,13 +450,14 @@ export const placeOrder = onCall<PlaceOrderInput>(
         customerLat: isValidCoordinate(customerLat, customerLng) ? customerLat : null, // ✅ إحداثيات GPS
         customerLng: isValidCoordinate(customerLat, customerLng) ? customerLng : null, // ✅ إحداثيات GPS
         preferredCourierId, // ✅ الشوفير المفضل عبر كود الدعوة
-        courierInviteStatus: preferredCourierId ? "pending" : null, // ✅ حالة دعوة الشوفير
-        courierInviteExpiresAt: preferredCourierId ? new Timestamp(now.seconds + 300, 0) : null, // ✅ تنتهي بعد 5 دقائق
+        // ✅ الطلب المجدول لا يبدأ دعوة المندوب قبل تحريره للمطبخ
+        courierInviteStatus: preferredCourierId && !scheduledMs ? "pending" : null,
+        courierInviteExpiresAt: preferredCourierId && !scheduledMs ? new Timestamp(now.seconds + 300, 0) : null,
       };
 
       t.set(orderRef, newOrder);
       // ✅ لوحة عامة مُجرَّدة للطلب المخصص لمندوب مفضل (قبل أن يصبح Ready)
-      if (preferredCourierId) {
+      if (preferredCourierId && !scheduledMs) {
         t.set(
           db.doc(`orderBoard/${orderRef.id}`),
           orderBoardPayload(orderRef.id, newOrder, "Pending", false, preferredCourierId, now),
@@ -446,7 +478,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
     });
 
     // ✅ إشعار للشوفير المفضل إذا وجد — داخل التطبيق + Push حتى والإشعار مغلق
-    if (!result.duplicate && result.order.preferredCourierId) {
+    if (!result.duplicate && result.order.preferredCourierId && !scheduledFor) {
       try {
         await db.collection('notifications').add({
           userId: result.order.preferredCourierId,
@@ -469,7 +501,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
     }
 
     // ✅ إشعار صاحب المطعم بوصول طلب جديد
-    if (!result.duplicate) {
+    if (!result.duplicate && !scheduledFor) {
       try {
         const restSnap = await db.doc(`restaurants/${restaurantId}`).get();
         const ownerId = restSnap.data()?.ownerId;
@@ -500,6 +532,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
 );
 
 const validTransitions: Record<string, string[]> = {
+  "Scheduled": ["Pending", "Cancelled"], // Pending يُحرَّر آلياً فقط
   "Pending": ["Accepted", "Cancelled"],
   "Accepted": ["Preparing", "Cancelled"],
   "Preparing": ["Ready", "Cancelled"],
@@ -582,6 +615,14 @@ export const updateOrderStatus = onCall(
       //    أو إشعار، ونرجع نجاحاً حتى لا تظهر للمستخدم رسالة فشل كاذبة.
       if (currentStatus === newStatus) {
         return { ok: true, duplicate: true, notify: null };
+      }
+
+      // ✅ لا يُحرَّر الطلب المجدول يدوياً من العميل/المطعم؛ دالة الجدولة فقط.
+      if (currentStatus === "Scheduled" && newStatus === "Pending" && role !== "admin") {
+        throw new HttpsError(
+          "failed-precondition",
+          "الطلب المجدول يُحرَّر تلقائياً في وقته — لا يمكن تحريره يدوياً",
+        );
       }
 
       // ✅ صلاحية الإلغاء: الأدمن، الزبون صاحب الطلب، أو مالك المطعم.
@@ -2124,7 +2165,7 @@ export const generateDailyReport = onCall<{ date?: string }>(
 
 
 /** ✅ فحص ساعات العمل بتوقيت فلسطين — نفس منطق العميل، والخادم هو الحكم. */
-function isWithinOpeningHours(hours: any): boolean {
+function isWithinOpeningHours(hours: any, at: Date = new Date()): boolean {
   if (!hours || typeof hours.open !== "string" || typeof hours.close !== "string") return true;
   const toMin = (v: string) => {
     const m = /^(\d{1,2}):(\d{2})$/.exec(v);
@@ -2144,7 +2185,7 @@ function isWithinOpeningHours(hours: any): boolean {
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
-  }).formatToParts(new Date());
+  }).formatToParts(at);
   const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
   const dayMap: Record<string, number> = {
     Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6,
@@ -2242,5 +2283,102 @@ export const migrateRestaurantCommissions = onCall<{ dryRun?: boolean }>(
       examples,
       complete: restaurants.complete,
     };
+  },
+);
+
+
+// ============================================================================
+// ✅ تحرير الطلبات المجدولة: Scheduled → Pending في وقت التحضير المناسب.
+//    يعمل كل 5 دقائق؛ كل طلب داخل معاملة مستقلة حتى لا يُفشل طلب واحد الباقي.
+// ============================================================================
+export const releaseScheduledOrders = onSchedule(
+  {
+    schedule: "every 5 minutes",
+    region: "europe-west1",
+    memory: "256MiB",
+    timeoutSeconds: 120,
+  },
+  async () => {
+    const nowMs = Date.now();
+    const due = await db.collection("orders")
+      .where("status", "==", "Scheduled")
+      .where("scheduledReleaseAt", "<=", nowMs)
+      .limit(50)
+      .get();
+    if (due.empty) return;
+
+    let released = 0;
+    for (const docSnap of due.docs) {
+      const orderId = docSnap.id;
+      const outcome = await db.runTransaction(async (t) => {
+        const orderRef = db.doc(`orders/${orderId}`);
+        const snap = await t.get(orderRef);
+        if (!snap.exists) return null;
+        const order = snap.data()!;
+        if (order.status !== "Scheduled") return null;
+        const now = Timestamp.now();
+        const preferred = typeof order.preferredCourierId === "string"
+          ? order.preferredCourierId
+          : null;
+        t.update(orderRef, {
+          status: "Pending",
+          scheduledReleasedAt: now,
+          updatedAt: now,
+          statusHistory: FieldValue.arrayUnion({
+            status: "Pending",
+            at: now,
+            by: "system",
+            role: "scheduler",
+            reason: "scheduled_release",
+          }),
+          ...(preferred
+            ? {
+                courierInviteStatus: "pending",
+                courierInviteExpiresAt: new Timestamp(now.seconds + 300, 0),
+              }
+            : {}),
+        });
+        if (preferred) {
+          t.set(
+            db.doc(`orderBoard/${orderId}`),
+            orderBoardPayload(orderId, order, "Pending", false, preferred, now),
+          );
+        }
+        return { order, preferred };
+      });
+      if (!outcome) continue;
+      released++;
+
+      const { order, preferred } = outcome;
+      try {
+        const restSnap = await db.doc(`restaurants/${order.restaurantId}`).get();
+        const ownerId = restSnap.data()?.ownerId;
+        if (ownerId) {
+          await notifyOnce(
+            `${orderId}_scheduled_release_restaurant`,
+            ownerId,
+            "طلب مجدول حان وقته 🛎️",
+            `الطلب المجدول من ${order.customerName || "زبون"} جاهز للقبول الآن.`,
+            "scheduled_order_released",
+            orderId,
+            { title: "طلب مجدول 🛎️", body: "حان وقت تجهيز الطلب — افتح لوحة المطعم.", data: { url: "/vendor" } },
+          );
+        }
+        if (preferred) {
+          await notifyOnce(
+            `${orderId}_scheduled_release_courier`,
+            preferred,
+            "طلب مجدول من زبونك",
+            "حان وقت تجهيز الطلب المجدول — لديك 5 دقائق لقبول الدعوة.",
+            "scheduled_courier_invite",
+            orderId,
+            { title: "طلب مجدول 🚀", body: "افتح لوحة المندوب لقبول الطلب.", data: { url: "/driver" } },
+          );
+        }
+      } catch (e) {
+        console.warn(`[scheduled] notification failed for ${orderId}`, e);
+      }
+    }
+    console.log(`[scheduled] released ${released}/${due.size}`);
   },
 );

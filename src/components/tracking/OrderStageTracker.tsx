@@ -56,6 +56,7 @@ const STAGES: {
 
 type OrderStageTrackerProps = {
   status: OrderStatus;
+  scheduledFor?: number | null;
 };
 
 function ScooterCartoon() {
@@ -113,10 +114,28 @@ function CancelledView() {
   );
 }
 
-export function OrderStageTracker({ status }: OrderStageTrackerProps) {
+export function OrderStageTracker({ status, scheduledFor }: OrderStageTrackerProps) {
   // ✅ شاشة الإلغاء
   if (status === "Cancelled") {
     return <CancelledView />;
+  }
+
+  // ✅ الطلب المجدول لا يبدأ مراحل المطبخ بعد — لا نعرضه كأنه Pending.
+  if (status === "Scheduled") {
+    return (
+      <div className="glass rounded-3xl p-5 text-center" dir="rtl">
+        <div className="text-5xl">🗓️</div>
+        <h2 className="mt-2 text-xl font-extrabold text-foreground">طلبك مجدول</h2>
+        <p className="mt-1 text-sm text-foreground-muted">
+          {scheduledFor
+            ? `موعد التوصيل المطلوب: ${new Date(scheduledFor).toLocaleString("ar-EG")}`
+            : "سيُحرَّر طلبك للمطبخ في الوقت المناسب."}
+        </p>
+        <p className="mt-2 text-xs text-foreground-muted">
+          يبدأ المطبخ التحضير تلقائياً قبل الموعد حسب وقت التحضير والتوصيل.
+        </p>
+      </div>
+    );
   }
 
   const activeIndex = Math.max(

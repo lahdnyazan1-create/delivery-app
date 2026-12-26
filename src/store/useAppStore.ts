@@ -147,7 +147,10 @@ export const useAppStore = () => {
      * (اختارهما المستخدم مسبقاً في شاشة السلة عبر setSelectedZoneId /
      * setDeliveryAddressDetails). يمكن تمرير paymentMethod اختيارياً فقط.
      */
-    placeOrder: async (paymentMethod?: PaymentMethod) => {
+    placeOrder: async (
+      paymentMethod?: PaymentMethod,
+      scheduledFor?: number | null,
+    ) => {
       if (!selectedZoneId) {
         return { ok: false, message: "يرجى اختيار منطقة التوصيل" };
       }
@@ -168,6 +171,7 @@ export const useAppStore = () => {
         customerLat: user?.lat ?? null,
         customerLng: user?.lng ?? null,
         idempotencyKey: useCartStore.getState().getCheckoutKey(),
+        scheduledFor: scheduledFor ?? null,
       });
       if (result.ok) {
         clearCart();

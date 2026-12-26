@@ -3,6 +3,7 @@ import { ORDER_STATUSES, STATUS_LABELS_AR } from "./orderStatuses";
 import { STATUS_TRANSITIONS, type OrderStatus } from "@/types/database";
 
 const ALL_STATUSES: OrderStatus[] = [
+  "Scheduled",
   "Pending",
   "Accepted",
   "Preparing",
@@ -13,7 +14,7 @@ const ALL_STATUSES: OrderStatus[] = [
 ];
 
 describe("حالات الطلب — مصدر الحقيقة الموحّد", () => {
-  it("ORDER_STATUSES يغطي الحالات السبع كاملة (كان Accepted مفقوداً سابقاً)", () => {
+  it("ORDER_STATUSES يغطي كل الحالات المعروفة (بما فيها المجدولة)", () => {
     expect(ORDER_STATUSES).toEqual(ALL_STATUSES);
   });
 

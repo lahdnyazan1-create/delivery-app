@@ -16,6 +16,7 @@ export interface PlaceOrderPayload {
   customerLat?: number | null;
   customerLng?: number | null;
   paymentMethod?: PaymentMethod;
+  scheduledFor?: number | null;
 }
 
 export interface PlaceOrderResponse {
@@ -40,8 +41,9 @@ export async function placeOrder(params: {
   customerLat?: number | null;
   customerLng?: number | null;
   idempotencyKey?: string;
+  scheduledFor?: number | null;
 }): Promise<{ ok: true; orderId: string; order: Order } | { ok: false; message: string }> {
-  const { restaurantId, cart, promoCode = null, zoneId, deliveryAddressDetails, orderNotes, paymentMethod, customerLat = null, customerLng = null, idempotencyKey } = params;
+  const { restaurantId, cart, promoCode = null, zoneId, deliveryAddressDetails, orderNotes, paymentMethod, customerLat = null, customerLng = null, idempotencyKey, scheduledFor = null } = params;
 
   if (cart.length === 0) return { ok: false, message: "السلة فارغة" };
   if (!restaurantId) return { ok: false, message: "لم يتم تحديد مطعم" };
@@ -61,6 +63,7 @@ export async function placeOrder(params: {
       paymentMethod,
       customerLat,
       customerLng,
+      scheduledFor,
     });
 
     const { orderId, order } = response.data;

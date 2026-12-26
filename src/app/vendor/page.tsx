@@ -24,7 +24,7 @@ function VendorDashboardContent() {
 
   const myRestaurant = useMemo(() => restaurants.find((r) => r.ownerId === user?.uid), [restaurants, user]);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [tab, setTab] = useState<"active" | "history" | "menu" | "finance">("active");
+  const [tab, setTab] = useState<"active" | "scheduled" | "history" | "menu" | "finance">("active");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [actingOn, setActingOn] = useState<string | null>(null);
   const [requestingCourierFor, setRequestingCourierFor] = useState<string | null>(null);
@@ -35,9 +35,27 @@ function VendorDashboardContent() {
     return () => unsub();
   }, [myRestaurant?.id]);
 
-  const activeOrders = useMemo(() => orders.filter((o) => o.status !== "Delivered" && o.status !== "Cancelled"), [orders]);
+  const scheduledOrders = useMemo(
+    () => orders.filter((o) => o.status === "Scheduled"),
+    [orders],
+  );
+  const activeOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== "Scheduled" &&
+          o.status !== "Delivered" &&
+          o.status !== "Cancelled",
+      ),
+    [orders],
+  );
   const historyOrders = useMemo(() => orders.filter((o) => o.status === "Delivered" || o.status === "Cancelled"), [orders]);
-  const visibleOrders = tab === "active" ? activeOrders : historyOrders;
+  const visibleOrders =
+    tab === "active"
+      ? activeOrders
+      : tab === "scheduled"
+        ? scheduledOrders
+        : historyOrders;
 
   // ✅ إحصائيات اليوم — عدد الطلبات والإيرادات المكتملة اليوم
   const todayStart = useMemo(() => {
@@ -174,6 +192,9 @@ function VendorDashboardContent() {
         <button type="button" onClick={() => setTab("active")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "active" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           الطلبات الحالية ({activeOrders.length})
         </button>
+        <button type="button" onClick={() => setTab("scheduled")} className={`flex-1 py-2.5 text-[10px] font-bold rounded-xl transition-all ${tab === "scheduled" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+          المجدولة ({scheduledOrders.length})
+        </button>
         <button type="button" onClick={() => setTab("history")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "history" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           السجل ({historyOrders.length})
         </button>
@@ -193,7 +214,13 @@ function VendorDashboardContent() {
         {visibleOrders.length === 0 ? (
           <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
             <ChefHat className="mx-auto size-10 mb-2 opacity-30" />
-            <p className="text-sm font-bold">{tab === "active" ? "لا يوجد طلبات حالياً" : "لا يوجد سجل بعد"}</p>
+            <p className="text-sm font-bold">
+              {tab === "active"
+                ? "لا يوجد طلبات حالياً"
+                : tab === "scheduled"
+                  ? "لا توجد طلبات مجدولة"
+                  : "لا يوجد سجل بعد"}
+            </p>
           </div>
         ) : (
           visibleOrders.map((order) => {
@@ -206,6 +233,11 @@ function VendorDashboardContent() {
                     <span className="text-xs font-mono bg-primary/15 text-primary px-2 py-0.5 rounded-md font-bold">#{order.id.slice(-6)}</span>
                     <h3 className="font-bold text-base mt-1">{order.customerName}</h3>
                     <span className="text-[11px] font-bold text-foreground-muted">{STATUS_LABELS_AR[order.status]}</span>
+                    {order.scheduledFor && (
+                      <span className="mt-1 block text-[10px] font-bold text-amber-400">
+                        🗓️ موعد التوصيل: {new Date(order.scheduledFor).toLocaleString("ar-EG")}
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-col items-end gap-1.5">
                     <span className="text-sm font-extrabold text-primary">{formatPrice(order.total)}</span>
@@ -249,6 +281,19 @@ function VendorDashboardContent() {
                       <Clock className="size-3.5 shrink-0 mt-0.5" />
                       <span>{order.deliveryAddressDetails}</span>
                     </div>
+                  </div>
+                )}
+
+                {order.status === "Scheduled" && (
+                  <div className="border-t border-glass-border pt-3">
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={() => handleTransition(order.id, "Cancelled")}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-red-500/15 py-2.5 text-xs font-bold text-red-500 disabled:opacity-60"
+                    >
+                      <Ban className="size-4" /> إلغاء الطلب المجدول
+                    </button>
                   </div>
                 )}
 

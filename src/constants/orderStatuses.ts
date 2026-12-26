@@ -7,6 +7,7 @@ import { OrderStatus } from "@/types/database";
  * معرّفة نسخاً منفصلة في admin وvendor وorder-tracking.
  */
 export const ORDER_STATUSES: OrderStatus[] = [
+  "Scheduled",
   "Pending",
   "Accepted",
   "Preparing",
@@ -17,6 +18,7 @@ export const ORDER_STATUSES: OrderStatus[] = [
 ];
 
 export const STATUS_LABELS_AR: Record<OrderStatus, string> = {
+  Scheduled: "طلب مجدول",
   Pending: "قيد الانتظار",
   Accepted: "مقبول من المطعم",
   Preparing: "قيد التحضير",

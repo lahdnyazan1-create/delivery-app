@@ -28,6 +28,7 @@ import {
 } from "@/lib/contact";
 
 const STEPS: OrderStatus[] = [
+  "Scheduled",
   "Pending",
   "Accepted",
   "Preparing",
@@ -37,6 +38,7 @@ const STEPS: OrderStatus[] = [
 ];
 
 const STEP_LABELS: Record<OrderStatus, string> = {
+  Scheduled: "طلب مجدول",
   Pending: "قيد الانتظار",
   Accepted: "تم القبول من المطعم",
   Preparing: "قيد التحضير",
@@ -228,7 +230,10 @@ export default function OrderTrackingPage() {
         </div>
       ) : (
         <div className="mb-5">
-          <OrderStageTracker status={activeOrder.status} />
+          <OrderStageTracker
+            status={activeOrder.status}
+            scheduledFor={activeOrder.scheduledFor}
+          />
         </div>
       )}
 
@@ -308,7 +313,9 @@ export default function OrderTrackingPage() {
             <MessageCircle className="size-4" aria-hidden /> واتساب
           </a>
         )}
-        {(activeOrder.status === "Pending" || activeOrder.status === "Accepted") && (
+        {(activeOrder.status === "Scheduled" ||
+          activeOrder.status === "Pending" ||
+          activeOrder.status === "Accepted") && (
           <button
             type="button"
             onClick={handleCancel}
