@@ -1,0 +1,211 @@
+// src/components/admin/ReportsTab.tsx
+// تقارير يومية محفوظة (مجاميع فقط، بلا بيانات شخصية) + إعادة توليد يدوية.
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { BarChart3, Loader2, RefreshCw } from "lucide-react";
+import { useToastStore } from "@/store/useToastStore";
+import { fetchDailyReports, generateReport, type DailyReport } from "@/lib/reports";
+import { formatPrice } from "@/constants/currency";
+
+function dayLabel(key: string) {
+  try {
+    return new Date(`${key}T12:00:00`).toLocaleDateString("ar-EG", {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+    });
+  } catch {
+    return key;
+  }
+}
+
+function sum(reports: DailyReport[], field: keyof DailyReport) {
+  return reports.reduce((acc, r) => acc + (Number(r[field]) || 0), 0);
+}
+
+export function ReportsTab() {
+  const [reports, setReports] = useState<DailyReport[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      setReports(await fetchDailyReports(31));
+    } catch (e: any) {
+      useToastStore.getState().error(
+        e?.code === "permission-denied"
+          ? "تعذّر قراءة التقارير — انشر قواعد Firestore الحديثة"
+          : e?.message || "تعذّر تحميل التقارير",
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const last7 = reports.slice(0, 7);
+  const last30 = reports.slice(0, 30);
+  const maxSales = Math.max(...last30.map((r) => r.grossSales || 0), 1);
+
+  const totals = useMemo(
+    () => ({
+      orders: sum(last30, "ordersCount"),
+      delivered: sum(last30, "deliveredCount"),
+      gross: sum(last30, "grossSales"),
+      commission: sum(last30, "platformCommission"),
+      restaurant: sum(last30, "restaurantNet"),
+      driver: sum(last30, "driverEarnings"),
+      cash: sum(last30, "cashCollected"),
+    }),
+    [last30],
+  );
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const report = await generateReport();
+      useToastStore.getState().success(`تم توليد تقرير ${report.dateKey}`);
+      await load();
+    } catch (e: any) {
+      useToastStore.getState().error(e?.message || "تعذّر توليد التقرير");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="flex items-center gap-2 text-xl font-bold">
+            <BarChart3 className="size-5 text-primary" /> التقارير اليومية
+          </h2>
+          <p className="mt-1 text-xs text-foreground-muted">
+            تُبنى تلقائياً 00:10 بتوقيت فلسطين — مجاميع فقط، بلا أسماء أو هواتف.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={generate}
+          disabled={busy}
+          className="flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-bold text-white disabled:opacity-60"
+        >
+          {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+          توليد تقرير الأمس
+        </button>
+      </div>
+
+      {loading ? (
+        <p className="py-10 text-center text-sm text-foreground-muted">جارٍ تحميل التقارير…</p>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: "طلبات آخر 30 يوماً", value: totals.orders.toString() },
+              { label: "المبيعات (GMV)", value: formatPrice(totals.gross) },
+              { label: "عمولة المنصة", value: formatPrice(totals.commission) },
+              { label: "كاش محصّل", value: formatPrice(totals.cash) },
+            ].map((c) => (
+              <div key={c.label} className="glass rounded-2xl p-4">
+                <p className="text-xs text-foreground-muted">{c.label}</p>
+                <p className="mt-1 text-2xl font-extrabold text-primary">{c.value}</p>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid gap-3 text-xs sm:grid-cols-3">
+            <div className="glass rounded-xl p-3">
+              <span className="text-foreground-muted">مستحق المطاعم: </span>
+              <strong>{formatPrice(totals.restaurant)}</strong>
+            </div>
+            <div className="glass rounded-xl p-3">
+              <span className="text-foreground-muted">أرباح المناديب: </span>
+              <strong>{formatPrice(totals.driver)}</strong>
+            </div>
+            <div className="glass rounded-xl p-3">
+              <span className="text-foreground-muted">مُسلَّم: </span>
+              <strong>{totals.delivered} طلب</strong>
+            </div>
+          </div>
+
+          <div className="glass rounded-2xl p-4">
+            <h3 className="mb-3 text-sm font-bold">المبيعات اليومية (آخر 30 تقريراً)</h3>
+            <div className="flex h-36 items-end gap-1">
+              {last30
+                .slice()
+                .reverse()
+                .map((r) => (
+                  <div key={r.dateKey} className="group flex flex-1 flex-col items-center gap-1">
+                    <div
+                      className="w-full rounded-t bg-gradient-to-t from-primary to-primary-soft"
+                      style={{
+                        height: `${Math.max(2, ((r.grossSales || 0) / maxSales) * 100)}%`,
+                      }}
+                      title={`${r.dateKey}: ${formatPrice(r.grossSales || 0)}`}
+                    />
+                  </div>
+                ))}
+            </div>
+            <div className="mt-2 flex justify-between text-[10px] text-foreground-muted">
+              <span>{last30.length ? dayLabel(last30[last30.length - 1].dateKey) : ""}</span>
+              <span>{last30.length ? dayLabel(last30[0].dateKey) : ""}</span>
+            </div>
+          </div>
+
+          <div className="glass overflow-x-auto rounded-2xl">
+            <table className="w-full min-w-[640px] text-right text-xs">
+              <thead className="border-b border-glass-border text-foreground-muted">
+                <tr>
+                  <th className="p-3">اليوم</th>
+                  <th className="p-3">طلبات</th>
+                  <th className="p-3">مُسلَّم</th>
+                  <th className="p-3">ملغي</th>
+                  <th className="p-3">GMV</th>
+                  <th className="p-3">عمولة</th>
+                  <th className="p-3">مطاعم</th>
+                  <th className="p-3">مناديب</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map((r) => (
+                  <tr key={r.dateKey} className="border-b border-glass-border/50 last:border-0">
+                    <td className="p-3 font-bold">
+                      {dayLabel(r.dateKey)}
+                      {r.complete === false && (
+                        <span className="ms-1 text-amber-500" title="أكثر من 1000 طلب — التقرير غير مكتمل">⚠️</span>
+                      )}
+                    </td>
+                    <td className="p-3">{r.ordersCount}</td>
+                    <td className="p-3 text-accent">{r.deliveredCount}</td>
+                    <td className="p-3 text-danger">{r.cancelledCount}</td>
+                    <td className="p-3 font-mono">{formatPrice(r.grossSales || 0)}</td>
+                    <td className="p-3 font-mono">{formatPrice(r.platformCommission || 0)}</td>
+                    <td className="p-3 font-mono">{formatPrice(r.restaurantNet || 0)}</td>
+                    <td className="p-3 font-mono">{formatPrice(r.driverEarnings || 0)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {reports.length === 0 && (
+              <p className="p-8 text-center text-sm text-foreground-muted">
+                لا توجد تقارير بعد — اضغط «توليد تقرير الأمس» أو انتظر التشغيل التلقائي.
+              </p>
+            )}
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-foreground-muted">
+            GMV هي قيمة الطلبات المسلّمة وليست إيراد المنصة. إيراد المنصة هو العمولة فقط.
+            {last7.length > 0 && (
+              <> آخر 7 تقارير: {sum(last7, "ordersCount")} طلب، عمولة {formatPrice(sum(last7, "platformCommission"))}.</>
+            )}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}

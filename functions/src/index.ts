@@ -1713,3 +1713,169 @@ export const deleteMyAccount = onCall(
     return { ok: true };
   },
 );
+
+// ============================================================================
+// ✅ تقارير يومية محفوظة — تُبنى مرة واحدة يومياً بدل حسابها من آخر 500 طلب.
+//    لا تُخزَّن أي بيانات شخصية: مجاميع فقط + أفضل المطاعم.
+// ============================================================================
+
+const REPORTS_TZ = "Asia/Hebron";
+
+function tzOffsetMinutes(date: Date, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    timeZoneName: "longOffset",
+  }).formatToParts(date);
+  const name = parts.find((p) => p.type === "timeZoneName")?.value || "GMT+00:00";
+  const m = name.match(/GMT([+-])(\d{1,2}):?(\d{2})?/);
+  if (!m) return 0;
+  const sign = m[1] === "-" ? -1 : 1;
+  return sign * (Number(m[2]) * 60 + Number(m[3] || 0));
+}
+
+/** تحويل تاريخ محلي (Asia/Hebron) إلى UTC — يراعي التوقيت الصيفي. */
+function zonedMidnightUtc(dateKey: string, timeZone = REPORTS_TZ): Date {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  const guess = Date.UTC(y, m - 1, d, 0, 0, 0);
+  let offset = tzOffsetMinutes(new Date(guess), timeZone);
+  let utc = guess - offset * 60_000;
+  // تصحيح مرة ثانية عند حدود تغيير التوقيت
+  offset = tzOffsetMinutes(new Date(utc), timeZone);
+  utc = guess - offset * 60_000;
+  return new Date(utc);
+}
+
+function localDateKey(date = new Date(), timeZone = REPORTS_TZ): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(date);
+  const get = (t: string) => parts.find((p) => p.type === t)?.value || "";
+  return `${get("year")}-${get("month")}-${get("day")}`;
+}
+
+async function buildDailyReport(dateKey: string) {
+  const start = zonedMidnightUtc(dateKey);
+  const end = zonedMidnightUtc(
+    localDateKey(new Date(start.getTime() + 36 * 3600_000)),
+  );
+  const snap = await db
+    .collection("orders")
+    .where("createdAt", ">=", Timestamp.fromDate(start))
+    .where("createdAt", "<", Timestamp.fromDate(end))
+    .limit(1000)
+    .get();
+
+  let deliveredCount = 0;
+  let cancelledCount = 0;
+  let activeCount = 0;
+  let grossSales = 0;
+  let foodNet = 0;
+  let deliveryFees = 0;
+  let discounts = 0;
+  let platformCommission = 0;
+  let restaurantNet = 0;
+  let driverEarnings = 0;
+  let cashCollected = 0;
+  const byStatus: Record<string, number> = {};
+  const topRestaurants: Record<string, { name: string; orders: number; sales: number }> = {};
+
+  snap.docs.forEach((docSnap) => {
+    const o = docSnap.data();
+    byStatus[o.status] = (byStatus[o.status] || 0) + 1;
+    if (o.status === "Delivered") deliveredCount++;
+    else if (o.status === "Cancelled") cancelledCount++;
+    else activeCount++;
+
+    if (o.status !== "Delivered") return;
+    const total = Number(o.total) || 0;
+    const subtotal = Number(o.subtotal) || 0;
+    const discount = Number(o.discount) || 0;
+    const delivery = Number(o.deliveryFee) || 0;
+    const f = o.financials || {};
+    grossSales += total;
+    foodNet += Math.max(0, subtotal - discount);
+    deliveryFees += delivery;
+    discounts += discount;
+    platformCommission += Number(f.platformCommission) || 0;
+    restaurantNet += Number(f.restaurantNet) || 0;
+    driverEarnings += Number(f.driverEarning) || 0;
+    if (o.paymentMethod === "CASH") cashCollected += total;
+
+    const rid = o.restaurantId || "unknown";
+    if (!topRestaurants[rid]) {
+      topRestaurants[rid] = {
+        name: String(o.restaurantName || "مطعم"),
+        orders: 0,
+        sales: 0,
+      };
+    }
+    topRestaurants[rid].orders++;
+    topRestaurants[rid].sales += total;
+  });
+
+  const report = {
+    dateKey,
+    ordersCount: snap.size,
+    deliveredCount,
+    cancelledCount,
+    activeCount,
+    grossSales: round2(grossSales),
+    foodNet: round2(foodNet),
+    deliveryFees: round2(deliveryFees),
+    discounts: round2(discounts),
+    platformCommission: round2(platformCommission),
+    restaurantNet: round2(restaurantNet),
+    driverEarnings: round2(driverEarnings),
+    cashCollected: round2(cashCollected),
+    avgOrderValue: round2(deliveredCount ? grossSales / deliveredCount : 0),
+    byStatus,
+    topRestaurants: Object.entries(topRestaurants)
+      .map(([id, v]) => ({ id, ...v, sales: round2(v.sales) }))
+      .sort((a, b) => b.sales - a.sales)
+      .slice(0, 5),
+    complete: snap.size < 1000,
+    generatedAt: Timestamp.now(),
+  };
+  await db.doc(`reports/${dateKey}`).set(report, { merge: true });
+  return report;
+}
+
+export const dailyReport = onSchedule(
+  {
+    schedule: "10 0 * * *",
+    timeZone: REPORTS_TZ,
+    region: "europe-west1",
+    memory: "256MiB",
+    timeoutSeconds: 120,
+  },
+  async () => {
+    const yesterday = localDateKey(new Date(Date.now() - 24 * 3600_000));
+    const report = await buildDailyReport(yesterday);
+    console.log(`dailyReport ${yesterday}: ${report.ordersCount} طلب، مبيعات ${report.grossSales}`);
+  },
+);
+
+export const generateDailyReport = onCall<{ date?: string }>(
+  { region: "europe-west1", memory: "256MiB", timeoutSeconds: 120 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (userSnap.data()?.role !== "admin") {
+      throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
+    }
+    const requested = typeof request.data?.date === "string" ? request.data.date : "";
+    const dateKey = requested || localDateKey(new Date(Date.now() - 24 * 3600_000));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+      throw new HttpsError("invalid-argument", "صيغة التاريخ يجب أن تكون YYYY-MM-DD");
+    }
+    if (dateKey > localDateKey()) {
+      throw new HttpsError("invalid-argument", "لا يمكن إنشاء تقرير لتاريخ مستقبلي");
+    }
+    const report = await buildDailyReport(dateKey);
+    return { ok: true, report };
+  },
+);

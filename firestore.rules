@@ -199,6 +199,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ✅ التقارير اليومية المجمّعة — للإدارة فقط، والكتابة من الدوال
+    match /reports/{reportId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
     // ✅ مجموعة IdempotencyKeys: كتابة من Cloud Functions فقط
     match /idempotencyKeys/{keyId} {
       allow read: if false;
