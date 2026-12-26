@@ -1,0 +1,60 @@
+# تشغيل Daghri بأقل تكلفة — قائمة تحقق
+
+> **لا تُفعّل خطة Billing جديدة أو ترفع حدود الإنفاق دون موافقة صريحة.**
+> Firebase Cloud Functions تحتاج عادةً خطة Blaze. إن كان مشروعك ما زال على
+> Spark فلن تُنشر الدوال، وهذا يحتاج قراراً منك — لم يغيّر هذا الفرع أي خطة.
+
+## 1. قبل النشر
+```bash
+npm run typecheck && npm run lint && npm test
+npm run build --prefix functions
+firebase deploy --only firestore:rules,firestore:indexes,storage
+firebase deploy --only functions
+```
+- راجع `firestore.indexes.json` — الفهرس المركّب الناقص يظهر كخطأ `failed-precondition` عند أول استعلام.
+- لا ترفع الأسرار إلى Git. متغيرات `NEXT_PUBLIC_*` عامة بطبيعتها؛ لا تضع فيها مفاتيح سرية.
+
+## 2. TTL
+Firebase Console → Firestore → TTL:
+- Collection: `idempotencyKeys` — Field: `expireAt` (24 ساعة).
+بدون TTL تنمو المجموعة وتزيد التكلفة.
+
+## 3. App Check (اختياري مجاني)
+1. Firebase Console → App Check → Web → reCAPTCHA v3 (مجاني).
+2. أضف `NEXT_PUBLIC_RECAPTCHA_SITE_KEY`.
+3. راقب نسبة الطلبات الموثقة قبل تفعيل Enforcement — لا تفعّله فوراً حتى لا يُحجب مستخدمون حقيقيون.
+
+## 4. الحدود والتكلفة
+- `NEXT_PUBLIC_MAX_LIVE_RESTAURANTS` (200)، `NEXT_PUBLIC_MAX_LIVE_DISHES` (1000)، `NEXT_PUBLIC_MAX_LIVE_ORDERS` (500).
+- لا تشترك بخرائط/SMS/WhatsApp API/بوابات دفع. الأزرار الحالية `wa.me` و`tel:` وروابط Google Maps الاختيارية مجانية.
+- تنبيه الميزانية في Google Cloud **ليس سقفاً صارماً**؛ راقب الاستخدام أسبوعياً من Console.
+- تجنّب الاستعلامات غير المحدودة. كل الاشتراكات الحية لها `limit`.
+
+## 5. النسخ الاحتياطي والاستعادة
+> GitHub ليس نسخة احتياطية لقاعدة البيانات.
+
+```bash
+# تصدير يومي (يتطلب gcloud ومخزناً — تحقق من التكلفة قبل التفعيل)
+gcloud firestore export gs://BUCKET/daghri-backups/$(date +%F)
+
+# استعادة إلى مشروع اختبار أولاً — لا تستعد فوق الإنتاج مباشرة
+gcloud firestore import gs://BUCKET/daghri-backups/YYYY-MM-DD
+```
+- فعّل Firestore PITR (7 أيام) إن كانت الخطة تسمح؛ راجع التكلفة.
+- اختبر الاستعادة على مشروع منفصل قبل الاعتماد عليها.
+- احتفظ بتصدير أسبوعي لمدة شهر على الأقل.
+
+## 6. المراقبة
+- Cloud Logging: تصفية `resource.type="cloud_function"` و`severity>=ERROR`.
+- تنبيه عند فشل `placeOrder` أو `updateOrderStatus` أو `settleDriverCash`.
+- راقب: عدد قراءات Firestore، استدعاءات الدوال، وحجم Storage.
+- راجع سجلات `ledger` و`settlements` يومياً في بداية التشغيل.
+
+## 7. استعادة الحساب/الصلاحيات
+- لا تمنح `admin` إلا لحساب واحد مخصص؛ تغيير الدور من Firestore Console فقط.
+- إذا فُقد وصول الأدمن: أنشئ مستخدماً جديداً وحدّث `users/{uid}.role = "admin"` يدوياً من Console.
+
+## 8. خطة الطوارئ المالية
+- أوقف استقبال الطلبات من لوحة المطعم (`active=false`) عند أي خلل مالي.
+- لا تصفر محفظة مندوب يدوياً؛ استخدم تبويب المالية ليُسجَّل العجز/الزيادة.
+- أي تعديل يدوي في Console يجب أن يُوثَّق في سجل خارجي مع السبب.

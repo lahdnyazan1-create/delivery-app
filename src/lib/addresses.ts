@@ -77,8 +77,13 @@ export async function updateAddress(
     ...patch,
     updatedAt: serverTimestamp(),
   });
-  if (patch.isDefault) {
+  if (patch.isDefault === true) {
     await updateDoc(doc(db, "users", uid), { defaultAddressId: addressId });
+  } else if (patch.isDefault === false) {
+    const userSnap = await getDoc(doc(db, "users", uid));
+    if (userSnap.data()?.defaultAddressId === addressId) {
+      await updateDoc(doc(db, "users", uid), { defaultAddressId: null });
+    }
   }
 }
 

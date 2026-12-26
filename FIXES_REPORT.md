@@ -66,7 +66,7 @@
 
 1. `firebase deploy --only firestore:rules,firestore:indexes,storage`.
 2. تفعيل TTL على `idempotencyKeys.expireAt` (24 ساعة).
-3. تسجيل App Check ووضع `NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY` ثم Enforcement.
+3. تسجيل App Check (reCAPTCHA v3 المجاني) ووضع `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` ثم Enforcement.
 4. ضبط `NEXT_PUBLIC_FCM_VAPID_KEY` في بيئة النشر.
 5. اختبار E2E: تسجيل → طلب كاش → قبول مطعم → استلام مندوب → تسليم → تقييم →
    إشعار خلفي مغلق.

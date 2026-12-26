@@ -5,7 +5,7 @@ import { getFunctions } from "firebase/functions";
 import { getStorage } from "firebase/storage";
 import {
   initializeAppCheck,
-  ReCaptchaEnterpriseProvider,
+  ReCaptchaV3Provider,
 } from "firebase/app-check";
 
 const firebaseConfig = {
@@ -21,11 +21,14 @@ const firebaseConfig = {
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 
 // ✅ App Check اختياري: يُفعّل تلقائياً عند ضبط مفتاح reCAPTCHA Enterprise.
-const recaptchaSiteKey = process.env.NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY;
+const recaptchaSiteKey =
+  process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY ||
+  process.env.NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY;
 if (recaptchaSiteKey && typeof window !== "undefined") {
   try {
     initializeAppCheck(app, {
-      provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey),
+      // ✅ reCAPTCHA v3 مجاني — لا نستخدم Enterprise المدفوع بعد الحد المجاني
+      provider: new ReCaptchaV3Provider(recaptchaSiteKey),
       isTokenAutoRefreshEnabled: true,
     });
   } catch (error) {

@@ -12,6 +12,7 @@ import {
   collection,
   limit,
   getDocs,
+  getDoc,
   addDoc,
   updateDoc,
   setDoc,
@@ -325,6 +326,24 @@ export const toggleRestaurantActive = async (
 ) => {
   const ref = doc(db, "restaurants", restaurantId);
   await updateDoc(ref, { active });
+};
+
+/** ✅ عمولة المطعم في مستند خاص (غير مقروء للعامة) */
+export const setRestaurantCommission = async (
+  restaurantId: string,
+  commissionPercent: number,
+) => {
+  const pct = Math.min(100, Math.max(0, Number(commissionPercent) || 0));
+  await setDoc(
+    doc(db, "restaurantSettings", restaurantId),
+    { commissionPercent: pct, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+};
+
+export const fetchRestaurantSettings = async (restaurantId: string) => {
+  const snap = await getDoc(doc(db, "restaurantSettings", restaurantId));
+  return snap.exists() ? snap.data() : null;
 };
 
 export const addDish = async (dish: Omit<Dish, "id">): Promise<string> => {

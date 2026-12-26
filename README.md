@@ -45,8 +45,8 @@ firebase deploy --only functions
    المركّب).
 2. **TTL:** فعّل سياسة TTL على مجموعة `idempotencyKeys` والحقل `expireAt`
    (24 ساعة) من Firebase Console.
-3. **App Check:** سجّل تطبيق الويب بمزود reCAPTCHA Enterprise، ضع
-   `NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY`، ثم فعّل Enforcement تدريجياً.
+3. **App Check:** سجّل تطبيق الويب بمزود reCAPTCHA v3 المجاني، ضع
+   `NEXT_PUBLIC_RECAPTCHA_SITE_KEY`، ثم فعّل Enforcement تدريجياً.
 4. **النسخ الاحتياطي:** فعّل Firestore PITR (7 أيام) + تصدير يومي إلى GCS:
    `gcloud firestore export gs://<bucket>/backups/$(date +%F)`.
 5. **المراقبة:** Cloud Logging + تنبيهات على `resource.type="cloud_function" severity>=ERROR`، وتنبيه ميزانية.
@@ -70,7 +70,7 @@ firebase deploy --only functions
 - `driverWallets/{id}.cashDueToAdmin` = المحصل − أرباح المندوب.
 - `platformWallet/main.commissionRevenue` = العمولة.
 
-عمولة كل مطعم من `restaurants/{id}.commissionPercent` (0-100، افتراضياً 0)
+عمولة كل مطعم من `restaurantSettings/{id}.commissionPercent` (مستند خاص، ليس عاماً) (0-100، افتراضياً 0)
 أو `platformSettings/finance.defaultCommissionPercent`. لا توجد نسبة ثابتة
 مفروضة في الكود.
 

@@ -148,7 +148,7 @@ service cloud.firestore {
     //    عنوان/إحداثيات الزبون. تُنشأ وتُحذف من Cloud Functions حصراً.
     match /orderBoard/{orderId} {
       allow read: if isAdmin()
-        || (isCourier() && (
+        || (isSignedIn() && isCourier() && (
              (resource.data.available == true && resource.data.status == 'Ready')
              || resource.data.preferredCourierId == request.auth.uid
            ));
@@ -170,6 +170,12 @@ service cloud.firestore {
     match /restaurantWallets/{restaurantId} {
       allow read: if isAdmin() || isRestaurantOwner(restaurantId);
       allow write: if false;
+    }
+
+    // ✅ إعدادات المطعم المالية/الخاصة (العمولة) — ليست عامة مثل مستند المطعم
+    match /restaurantSettings/{restaurantId} {
+      allow read: if isAdmin() || isRestaurantOwner(restaurantId);
+      allow write: if isAdmin();
     }
 
     // ✅ سجل صرف مستحقات المطاعم — قراءة فقط، الكتابة من الدوال

@@ -690,13 +690,20 @@ export const updateOrderStatus = onCall(
         const restaurantSnap = await t.get(
           db.doc(`restaurants/${orderData.restaurantId}`),
         );
+        const settingsSnap = await t.get(
+          db.doc(`restaurantSettings/${orderData.restaurantId}`),
+        );
         const financeSnap = await t.get(db.doc("platformSettings/finance"));
         const restaurantData = restaurantSnap.data() || {};
+        const settings = settingsSnap.data() || {};
         const finance = financeSnap.data() || {};
+        // ✅ العمولة في مستند خاص غير مقروء للعامة؛ fallback للتوافق فقط.
         const commissionPercent = clampPercent(
-          restaurantData.commissionPercent !== undefined
-            ? restaurantData.commissionPercent
-            : finance.defaultCommissionPercent,
+          settings.commissionPercent !== undefined
+            ? settings.commissionPercent
+            : restaurantData.commissionPercent !== undefined
+              ? restaurantData.commissionPercent
+              : finance.defaultCommissionPercent,
         );
         const netFood = round2(
           Math.max(0, (Number(orderData.subtotal) || 0) - (Number(orderData.discount) || 0)),
@@ -876,7 +883,7 @@ export const checkPromo = onCall(
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
-    assertRateLimit(uid, "checkPromo", 20, 60_000);
+    assertRateLimit(uid, "applyReferralCode", 10, 60_000);
 
     const code = typeof request.data?.code === "string" ? request.data.code.trim().toUpperCase() : "";
     if (!code) throw new HttpsError("invalid-argument", "أدخل كود الخصم");
@@ -1408,7 +1415,7 @@ export const applyReferralCode = onCall(
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
-    assertRateLimit(uid, "checkPromo", 20, 60_000);
+    assertRateLimit(uid, "applyReferralCode", 10, 60_000);
 
     const code = typeof request.data?.code === "string" ? request.data.code.trim().toUpperCase() : "";
     if (!code) throw new HttpsError("invalid-argument", "أدخل كود الدعوة");
@@ -1590,7 +1597,9 @@ export const getRestaurantRatings = onCall<{ restaurantId: string }>(
       userSnaps.forEach((u) => {
         if (u.exists) {
           const d = u.data()!;
-          users.set(u.id, d.displayName || d.email || "عميل");
+          const rawName = String(d.displayName || "").trim();
+          // ✅ الاسم الأول فقط في العرض العام — لا نكشف الاسم الكامل/البريد
+          users.set(u.id, rawName ? rawName.split(/\s+/)[0] : "عميل");
         }
       });
     }
@@ -1662,6 +1671,37 @@ export const deleteMyAccount = onCall(
     for (let i = 0; i < ordersSnap.docs.length; i += 400) {
       const batch = db.batch();
       ordersSnap.docs.slice(i, i + 400).forEach((d) => batch.update(d.ref, anonymized));
+      await batch.commit();
+    }
+
+    // ✅ حذف دفتر العناوين والإشعارات المرتبطة بالحساب
+    const addressesSnap = await db.collection(`users/${uid}/addresses`).limit(500).get();
+    if (!addressesSnap.empty) {
+      const batch = db.batch();
+      addressesSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    const notificationsSnap = await db
+      .collection("notifications")
+      .where("userId", "==", uid)
+      .limit(500)
+      .get();
+    if (!notificationsSnap.empty) {
+      const batch = db.batch();
+      notificationsSnap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+    // ✅ إخفاء هوية التقييمات مع الحفاظ على متوسط تقييم المطعم
+    const ratingsSnap = await db
+      .collection("ratings")
+      .where("userId", "==", uid)
+      .limit(500)
+      .get();
+    if (!ratingsSnap.empty) {
+      const batch = db.batch();
+      ratingsSnap.docs.forEach((d) =>
+        batch.update(d.ref, { userId: "deleted", deletedUser: true }),
+      );
       await batch.commit();
     }
 

@@ -27,7 +27,7 @@
 ### المالية
 نظام مالي متعدد الحقول بدل حقل واحد:
 - **قيمة الطلب** (`total`) و**المدفوع نقداً** (`cashCollected` / `customerPaid`).
-- **عمولة المنصة** (`platformCommission`) من `restaurant.commissionPercent` القابلة للتعديل لكل مطعم (0 = بلا عمولة؛ أو `platformSettings/finance.defaultCommissionPercent`).
+- **عمولة المنصة** (`platformCommission`) من `restaurantSettings.commissionPercent` القابلة للتعديل لكل مطعم (0 = بلا عمولة؛ أو `platformSettings/finance.defaultCommissionPercent`).
 - **مستحقات المطعم** (`restaurantPayable = subtotal − discount − commission`) وتُجمع في `restaurantWallets/{id}.pendingBalance`.
 - **مستحقات المندوب** (`courierEarning = deliveryFee`) وتُجمع في `driverWallets/{id}.totalEarnings`.
 - **الكاش المطلوب تسليمه** (`courierCashDueToAdmin = cashCollected − courierEarning`) في `driverWallets/{id}.cashDueToAdmin`.
@@ -86,7 +86,7 @@
 | `platformWallet/main` | إجمالي عمولات المنصة |
 | `platformSettings/finance.defaultCommissionPercent` | نسبة افتراضية اختيارية |
 | `zones.minOrder/restaurantIds` | حد أدنى وربط مطاعم |
-| `restaurants.commissionPercent` | عمولة المطعم (0-100) |
+| `restaurantSettings.commissionPercent` | عمولة المطعم (0-100) — مستند خاص |
 
 ## 3. الفهارس المطلوبة
 - `orderBoard(status, available, createdAt desc)`

@@ -12,6 +12,8 @@ import {
   toggleRestaurantActive as toggleRestaurantActiveFirestore,
   updateRestaurant as updateRestaurantFirestore,
   deleteRestaurant,
+  setRestaurantCommission,
+  fetchRestaurantSettings,
 } from "@/lib/firestore";
 import { ImageUploader } from "@/components/ui/ImageUploader";
 import { inputClass, labelClass } from "./shared";
@@ -46,7 +48,7 @@ export function RestaurantsTab() {
     }
   };
 
-  const startEditRestaurant = (rest: Restaurant) => {
+  const startEditRestaurant = async (rest: Restaurant) => {
     setEditingRestaurantId(rest.id);
     setRestForm({
       name: rest.name,
@@ -55,8 +57,17 @@ export function RestaurantsTab() {
       etaMinutes: Number(rest.etaMinutes ?? 30),
       address: rest.address || "",
       image: rest.image || "",
-      commissionPercent: Number(rest.commissionPercent ?? 0),
+      commissionPercent: 0,
     });
+    try {
+      const settings = await fetchRestaurantSettings(rest.id);
+      setRestForm((f) => ({
+        ...f,
+        commissionPercent: Number(settings?.commissionPercent ?? 0),
+      }));
+    } catch (e) {
+      console.warn("restaurant settings", e);
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -79,15 +90,15 @@ export function RestaurantsTab() {
           deliveryFee: Number(restForm.deliveryFee),
           etaMinutes: Number(restForm.etaMinutes),
           address: restForm.address.trim(),
-          commissionPercent: Math.min(
-            100,
-            Math.max(0, Number(restForm.commissionPercent) || 0),
-          ),
         };
         // حذف الرابط يعني إزالة الحقل تماماَ (بدلاً من تخزين "")
         if (restForm.image) payload.image = restForm.image;
         else payload.image = "";
         await updateRestaurantFirestore(editingRestaurantId, payload);
+        await setRestaurantCommission(
+          editingRestaurantId,
+          restForm.commissionPercent,
+        );
         useToastStore.getState().success("تم حفظ التعديلات");
         resetRestForm();
         return;
@@ -101,16 +112,15 @@ export function RestaurantsTab() {
         etaMinutes: Number(restForm.etaMinutes),
         address: restForm.address,
         active: true,
-        commissionPercent: Math.min(
-          100,
-          Math.max(0, Number(restForm.commissionPercent) || 0),
-        ),
         coverGradient: "from-primary to-primary-soft",
         logoGradient: "from-primary to-orange-600",
       };
       if (restForm.image) newRest.image = restForm.image;
 
-      await addRestaurantFirestore(newRest);
+      const newId = await addRestaurantFirestore(newRest);
+      if (Number(restForm.commissionPercent) > 0) {
+        await setRestaurantCommission(newId, restForm.commissionPercent);
+      }
       resetRestForm();
       useToastStore.getState().success("تمت إضافة المطعم");
     } catch (error: any) {
