@@ -25,6 +25,7 @@ import {
 } from "@/lib/orders";
 import { useToastStore } from "@/store/useToastStore";
 import { downloadCsv, stampForFilename } from "@/lib/csv";
+import { isFullAdminRole } from "@/lib/roles";
 
 interface LedgerEntry {
   id: string;
@@ -46,7 +47,7 @@ interface RestaurantWalletRow {
 }
 
 export function FinanceTab() {
-  const { restaurants, drivers } = useAppStore();
+  const { restaurants, drivers, user } = useAppStore();
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [restaurantWallets, setRestaurantWallets] = useState<RestaurantWalletRow[]>([]);
@@ -263,14 +264,16 @@ export function FinanceTab() {
           >
             <Download className="size-3.5" /> التسويات
           </button>
-          <button
-            type="button"
-            onClick={handleMigrateCommissions}
-            disabled={migrating}
-            className="rounded-lg border border-glass-border bg-secondary px-3 py-1.5 text-xs font-bold text-foreground-muted disabled:opacity-50"
-          >
-            {migrating ? "جارٍ الترحيل…" : "ترحيل العمولات القديمة"}
-          </button>
+          {isFullAdminRole(user?.role) && (
+            <button
+              type="button"
+              onClick={handleMigrateCommissions}
+              disabled={migrating}
+              className="rounded-lg border border-glass-border bg-secondary px-3 py-1.5 text-xs font-bold text-foreground-muted disabled:opacity-50"
+            >
+              {migrating ? "جارٍ الترحيل…" : "ترحيل العمولات القديمة"}
+            </button>
+          )}
           <button
             type="button"
             onClick={load}

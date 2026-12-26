@@ -32,25 +32,55 @@ import { AnalyticsTab } from "@/components/admin/AnalyticsTab";
 import { FinanceTab } from "@/components/admin/FinanceTab";
 import { ReportsTab } from "@/components/admin/ReportsTab";
 import { SupportTab } from "@/components/admin/SupportTab";
+import {
+  ADMIN_PANEL_ROLES,
+  ROLE_LABELS_AR,
+  isFinanceRole,
+  isFullAdminRole,
+  isSupportRole,
+} from "@/lib/roles";
+
+type AdminTab =
+  | "orders"
+  | "restaurants"
+  | "products"
+  | "zones"
+  | "promocodes"
+  | "categories"
+  | "banners"
+  | "access"
+  | "customers"
+  | "analytics"
+  | "finance"
+  | "reports"
+  | "support";
 
 function AdminDashboardContent() {
-  const { restaurants, orders } = useAppStore();
+  const { restaurants, orders, user } = useAppStore();
+  const canOps = isFullAdminRole(user?.role);
+  const canFinance = isFinanceRole(user?.role);
+  const canSupport = isSupportRole(user?.role);
 
-  const [activeTab, setActiveTab] = useState<
-    | "orders"
-    | "restaurants"
-    | "products"
-    | "zones"
-    | "promocodes"
-    | "categories"
-    | "banners"
-    | "access"
-    | "customers"
-    | "analytics"
-    | "finance"
-    | "reports"
-    | "support"
-  >("orders");
+  const tabs: { key: AdminTab; label: string; show: boolean }[] = [
+    { key: "orders", label: `الطلبات (${orders.length})`, show: canOps },
+    { key: "restaurants", label: `المطاعم (${restaurants.length})`, show: canOps },
+    { key: "products", label: "المنتجات", show: canOps },
+    { key: "zones", label: "مناطق التوصيل", show: canOps },
+    { key: "promocodes", label: "أكواد الخصم", show: canOps },
+    { key: "categories", label: "الفئات", show: canOps },
+    { key: "banners", label: "الإعلانات", show: canOps },
+    { key: "access", label: "الوصول والفرق", show: canOps },
+    { key: "customers", label: "العملاء", show: canOps },
+    { key: "finance", label: "المالية", show: canFinance },
+    { key: "support", label: "الدعم", show: canSupport },
+    { key: "reports", label: "التقارير", show: canFinance },
+    { key: "analytics", label: "الإحصائيات", show: canOps },
+  ];
+  const firstAllowed = tabs.find((t) => t.show)?.key || "orders";
+  const [activeTab, setActiveTab] = useState<AdminTab>(firstAllowed);
+  const effectiveTab = tabs.some((t) => t.key === activeTab && t.show)
+    ? activeTab
+    : firstAllowed;
 
   return (
     <div className="min-h-screen bg-background p-4 text-foreground md:p-8">
@@ -61,176 +91,48 @@ function AdminDashboardContent() {
           </h1>
           <p className="mt-1 text-sm text-foreground-muted">
             إدارة المطاعم، الطلبات، والعمليات المباشرة
+            {user?.role && ` · ${ROLE_LABELS_AR[user.role] || user.role}`}
           </p>
         </div>
 
         <div className="glass flex flex-wrap rounded-xl p-1">
-          <button
-            type="button"
-            onClick={() => setActiveTab("orders")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "orders"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الطلبات ({orders.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("restaurants")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "restaurants"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            المطاعم ({restaurants.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("products")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "products"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            المنتجات
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("zones")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "zones"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            مناطق التوصيل
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("promocodes")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "promocodes"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            أكواد الخصم
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("categories")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "categories"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الفئات
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("banners")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "banners"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الإعلانات
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("access")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "access"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الوصول والفرق
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("customers")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "customers"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            العملاء
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("finance")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "finance"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            المالية
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("support")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "support"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الدعم
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("reports")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "reports"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            التقارير
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab("analytics")}
-            className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
-              activeTab === "analytics"
-                ? "bg-primary font-bold text-white"
-                : "text-foreground-muted hover:text-foreground"
-            }`}
-          >
-            الإحصائيات
-          </button>
+          {tabs.filter((tab) => tab.show).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setActiveTab(tab.key)}
+              className={`rounded-lg px-4 py-2 text-sm font-medium transition ${
+                effectiveTab === tab.key
+                  ? "bg-primary font-bold text-white"
+                  : "text-foreground-muted hover:text-foreground"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
       </header>
 
-      {activeTab === "orders" && <OrdersTab />}
-      {activeTab === "restaurants" && <RestaurantsTab />}
-      {activeTab === "products" && <ProductsTab />}
-      {activeTab === "zones" && <ZonesTab />}
-      {activeTab === "promocodes" && <PromoCodesTab />}
-      {activeTab === "categories" && <CategoriesTab />}
-      {activeTab === "banners" && <BannersTab />}
-      {activeTab === "access" && <AccessTab />}
-      {activeTab === "customers" && <CustomersTab />}
-      {activeTab === "analytics" && <AnalyticsTab />}
-      {activeTab === "finance" && <FinanceTab />}
-      {activeTab === "reports" && <ReportsTab />}
-      {activeTab === "support" && <SupportTab />}
+      {effectiveTab === "orders" && <OrdersTab />}
+      {effectiveTab === "restaurants" && <RestaurantsTab />}
+      {effectiveTab === "products" && <ProductsTab />}
+      {effectiveTab === "zones" && <ZonesTab />}
+      {effectiveTab === "promocodes" && <PromoCodesTab />}
+      {effectiveTab === "categories" && <CategoriesTab />}
+      {effectiveTab === "banners" && <BannersTab />}
+      {effectiveTab === "access" && <AccessTab />}
+      {effectiveTab === "customers" && <CustomersTab />}
+      {effectiveTab === "analytics" && <AnalyticsTab />}
+      {effectiveTab === "finance" && <FinanceTab />}
+      {effectiveTab === "reports" && <ReportsTab />}
+      {effectiveTab === "support" && <SupportTab />}
     </div>
   );
 }
 
 export default function AdminDashboard() {
   return (
-    <RequireRole role="admin">
+    <RequireRole roles={ADMIN_PANEL_ROLES}>
       <AdminDashboardContent />
     </RequireRole>
   );

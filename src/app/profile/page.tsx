@@ -25,6 +25,7 @@ import { useToastStore } from "@/store/useToastStore";
 import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
 import { AddressBook } from "@/components/profile/AddressBook";
 import { FavoritesSection } from "@/components/profile/FavoritesSection";
+import { canAccessAdminPanel } from "@/lib/roles";
 
 export default function ProfilePage() {
   const router = useRouter();
@@ -334,7 +335,7 @@ export default function ProfilePage() {
         <ChevronRight className="size-5 text-foreground-muted" />
       </Link>
 
-      {user?.role === "admin" && (
+      {canAccessAdminPanel(user?.role) && (
         <button
           type="button"
           onClick={() => router.push("/admin")}
@@ -344,9 +345,9 @@ export default function ProfilePage() {
             <Shield className="size-5" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block text-sm font-bold">لوحة تحكم الإدارة</span>
+            <span className="block text-sm font-bold">لوحة الإدارة والمتابعة</span>
             <span className="block text-xs text-foreground-muted">
-              إدارة المطاعم والطلبات
+              تظهر التبويبات حسب صلاحية دورك
             </span>
           </span>
           <Settings2 className="size-5 text-foreground-muted" />

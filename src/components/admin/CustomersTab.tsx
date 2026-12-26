@@ -8,6 +8,7 @@ import { Trash2 } from "lucide-react";
 import { useToastStore } from "@/store/useToastStore";
 import { useAuthStore } from "@/store/useAuthStore";
 import { UserRole, UserProfile } from "@/types/database";
+import { ROLE_LABELS_AR, isFullAdminRole } from "@/lib/roles";
 import {
   setUserRole,
   fetchAllUsers,
@@ -139,16 +140,17 @@ export function CustomersTab() {
                       value={u.role}
                       onChange={(e) => handleRoleChange(u.uid, e.target.value as UserRole)}
                       className={`rounded-md px-2 py-1 text-[10px] font-bold outline-none cursor-pointer ${
-                        u.role === "admin" ? "bg-primary/10 text-primary" :
+                        isFullAdminRole(u.role) ? "bg-primary/10 text-primary" :
                         u.role === "vendor" ? "bg-accent/10 text-accent" :
                         u.role === "courier" ? "bg-amber-500/10 text-amber-500" :
                         "bg-foreground/5 text-foreground-muted"
                       }`}
                     >
-                      <option value="customer" className="bg-secondary">عميل (customer)</option>
-                      <option value="admin" className="bg-secondary">مدير (admin)</option>
-                      <option value="vendor" className="bg-secondary">مطعم (vendor)</option>
-                      <option value="courier" className="bg-secondary">سائق (courier)</option>
+                      {(Object.keys(ROLE_LABELS_AR) as UserRole[]).map((role) => (
+                        <option key={role} value={role} className="bg-secondary">
+                          {ROLE_LABELS_AR[role]} ({role})
+                        </option>
+                      ))}
                     </select>
                   </td>
                   <td className="p-3 text-xs text-foreground-muted">

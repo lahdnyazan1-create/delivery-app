@@ -7,7 +7,9 @@
 - إشعارات الدعم idempotent ولا تحتوي بيانات دفع حساسة.
 
 ## هوية وصلاحيات
-- Firebase Auth، وأدوار `customer|vendor|courier|admin` في `users/{uid}.role`.
+- Firebase Auth، والأدوار: `customer|vendor|staff|courier|admin|super_admin|support|finance`.
+- `admin/super_admin` إدارة كاملة؛ `finance` قراءة/عمليات مالية وتقارير؛
+  `support` تذاكر الدعم؛ لا كتابة مباشرة لأي منهما خارج الدوال.
 - العميل لا يغيّر `role` أو `referralCode` أو الحقول المالية.
 - عمليات الأدمن الحساسة تتحقق من الدور داخل Cloud Function، وليس بإخفاء زر.
 
@@ -35,5 +37,5 @@
 - Rate limit في الذاكرة يعاد ضبطه مع cold start/تعدد النسخ.
 - لا اختبار Emulator/E2E في هذه البيئة.
 - حذف الحساب عملية طويلة؛ السقف 50 ألف طلب مع رفض آمن.
-- `admin` واحد حالياً؛ RBAC التفصيلي (Finance/Support) لم يُبنَ.
+- موظف المطعم (staff) لم يحصل بعد على لوحة/صلاحيات مخصصة.
 - لا تنبيهات أمنية/مراقبة مُفعّلة بعد.

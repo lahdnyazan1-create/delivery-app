@@ -17,6 +17,7 @@ import {
 } from "firebase/firestore";
 import { fetchDrivers, fetchPromoCodes } from "@/lib/firestore";
 import { useAuthStore } from "./useAuthStore";
+import { isFullAdminRole } from "@/lib/roles";
 
 interface DataState {
   restaurants: Restaurant[];
@@ -173,7 +174,7 @@ export const useDataStore = create<DataState>((set, get) => ({
     //    فالاستدعاء لكل عميل كان يولّد permission-denied بلا داعٍ)،
     //    وكل استدعاء مستقل بمعالجة خطأ خاصة به لا يجهض شيئاً آخر.
     const role = useAuthStore.getState().user?.role;
-    if (role === "admin") {
+    if (isFullAdminRole(role)) {
       fetchDrivers()
         .then((drivers) => set({ drivers }))
         .catch((err) => {

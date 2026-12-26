@@ -4,6 +4,7 @@ import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { getAuth } from "firebase-admin/auth";
 import * as crypto from "crypto";
+import { isFinanceRole, isFullAdminRole, isSupportRole } from "./permissions";
 
 initializeApp();
 const db = getFirestore();
@@ -624,7 +625,7 @@ export const updateOrderStatus = onCall(
       }
 
       // ✅ لا يُحرَّر الطلب المجدول يدوياً من العميل/المطعم؛ دالة الجدولة فقط.
-      if (currentStatus === "Scheduled" && newStatus === "Pending" && role !== "admin") {
+      if (currentStatus === "Scheduled" && newStatus === "Pending" && !isFullAdminRole(role)) {
         throw new HttpsError(
           "failed-precondition",
           "الطلب المجدول يُحرَّر تلقائياً في وقته — لا يمكن تحريره يدوياً",
@@ -640,7 +641,7 @@ export const updateOrderStatus = onCall(
         const vendorAllowed = [
           "Scheduled", "Pending", "Accepted", "Preparing", "Ready", "Assigned",
         ];
-        let canCancel = role === "admin";
+        let canCancel = isFullAdminRole(role);
         if (!canCancel && orderData.userId === uid) {
           canCancel = customerAllowed.includes(currentStatus);
         }
@@ -670,7 +671,7 @@ export const updateOrderStatus = onCall(
 
       // ✅ رفض المطعم للطلب (Pending → Rejected) قبل بدء التحضير.
       if (newStatus === "Rejected") {
-        let authorized = role === "admin";
+        let authorized = isFullAdminRole(role);
         if (!authorized && role === "vendor" && orderData.restaurantId) {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
           authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
@@ -723,7 +724,7 @@ export const updateOrderStatus = onCall(
         let courierId: string;
         let courierData: Record<string, any> | undefined;
 
-        if (targetDriverId && role === "admin") {
+        if (targetDriverId && isFullAdminRole(role)) {
           if (typeof targetDriverId !== "string") {
             throw new HttpsError("invalid-argument", "السائق المحدد غير صالح");
           }
@@ -754,7 +755,7 @@ export const updateOrderStatus = onCall(
         if (
           inviteActive &&
           orderData.preferredCourierId !== courierId &&
-          role !== "admin"
+          !isFullAdminRole(role)
         ) {
           throw new HttpsError(
             "failed-precondition",
@@ -799,7 +800,7 @@ export const updateOrderStatus = onCall(
       // ✅ استلام المندوب للطعام من المطعم (Assigned → PickedUp):
       //    فقط المندوب المسند أو الأدمن، ويُسجَّل وقت الاستلام الحقيقي.
       if (newStatus === "PickedUp") {
-        if (role !== "admin" && orderData.courierId !== uid) {
+        if (!isFullAdminRole(role) && orderData.courierId !== uid) {
           throw new HttpsError(
             "permission-denied",
             "فقط المندوب المسند يمكنه تأكيد استلام الطعام",
@@ -825,7 +826,7 @@ export const updateOrderStatus = onCall(
 
       // ✅ انطلاق المندوب إلى العميل (PickedUp → OnTheWay).
       if (newStatus === "OnTheWay") {
-        if (role !== "admin" && orderData.courierId !== uid) {
+        if (!isFullAdminRole(role) && orderData.courierId !== uid) {
           throw new HttpsError(
             "permission-denied",
             "فقط المندوب المسند يمكنه بدء التوصيل",
@@ -854,7 +855,7 @@ export const updateOrderStatus = onCall(
         if (!courierId) {
           throw new HttpsError("failed-precondition", "لا يوجد سائق مرتبط بهذا الطلب");
         }
-        if (orderData.courierId !== uid && role !== "admin") {
+        if (orderData.courierId !== uid && !isFullAdminRole(role)) {
           throw new HttpsError(
             "permission-denied",
             "فقط السائق المسند أو الأدمن يمكنه تأكيد التسليم",
@@ -870,7 +871,7 @@ export const updateOrderStatus = onCall(
           throw new HttpsError("invalid-argument", "المبلغ المحصل غير صالح");
         }
         // ✅ المندوب لا يقرر مبلغاً أقل من الإجمالي؛ الفروقات للأدمن فقط.
-        if (role !== "admin" && Math.abs(collected - orderTotal) > 0.009) {
+        if (!isFullAdminRole(role) && Math.abs(collected - orderTotal) > 0.009) {
           throw new HttpsError(
             "failed-precondition",
             "المبلغ المحصل يجب أن يطابق إجمالي الطلب — راجع الإدارة لأي استثناء",
@@ -998,7 +999,7 @@ export const updateOrderStatus = onCall(
         newStatus === "Preparing" ||
         newStatus === "Ready"
       ) {
-        let authorized = role === "admin";
+        let authorized = isFullAdminRole(role);
         if (!authorized && role === "vendor") {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
           authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
@@ -1171,7 +1172,7 @@ export const requestCourier = onCall(
     // صلاحية: أدمن أو مالك المطعم
     const userSnap = await db.doc(`users/${uid}`).get();
     const role = userSnap.data()?.role;
-    let authorized = role === "admin";
+    let authorized = isFullAdminRole(role);
     if (!authorized && role === "vendor") {
       const restSnap = await db.doc(`restaurants/${orderData.restaurantId}`).get();
       authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
@@ -1249,8 +1250,8 @@ export const settleDriverCash = onCall(
     const noteText = typeof notes === "string" ? notes.trim().slice(0, 300) : "";
 
     const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== "admin") {
-      throw new HttpsError("permission-denied", "الإدارة فقط");
+    if (!isFinanceRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
 
     const summary = await db.runTransaction(async (t) => {
@@ -1387,8 +1388,8 @@ export const settleRestaurantPayable = onCall(
     const noteText = typeof notes === "string" ? notes.trim().slice(0, 300) : "";
 
     const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== "admin") {
-      throw new HttpsError("permission-denied", "الإدارة فقط");
+    if (!isFinanceRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
 
     const summary = await db.runTransaction(async (t) => {
@@ -2284,8 +2285,8 @@ export const generateDailyReport = onCall<{ date?: string }>(
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
     const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== "admin") {
-      throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
+    if (!isFinanceRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
     const requested = typeof request.data?.date === "string" ? request.data.date : "";
     const dateKey = requested || previousDateKey(localDateKey());
@@ -2349,7 +2350,7 @@ export const migrateRestaurantCommissions = onCall<{ dryRun?: boolean }>(
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
     const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== "admin") {
+    if (!isFullAdminRole(userSnap.data()?.role)) {
       throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
     }
     const dryRun = request.data?.dryRun === true;
@@ -2538,7 +2539,7 @@ async function notifyAdminsAboutSupport(
   try {
     const admins = await db
       .collection("users")
-      .where("role", "==", "admin")
+      .where("role", "in", ["admin", "super_admin", "support"])
       .limit(20)
       .get();
     await Promise.all(
@@ -2648,7 +2649,7 @@ export const replySupportTicket = onCall(
 
     const userSnap = await db.doc(`users/${uid}`).get();
     const userData = userSnap.data() || {};
-    const isAdminReply = userData.role === "admin";
+    const isAdminReply = isSupportRole(userData.role);
     const ticketRef = db.doc(`supportTickets/${ticketId}`);
     const ticketSnap = await ticketRef.get();
     if (!ticketSnap.exists) throw new HttpsError("not-found", "التذكرة غير موجودة");
@@ -2729,8 +2730,8 @@ export const updateSupportTicketStatus = onCall(
     }
 
     const userSnap = await db.doc(`users/${uid}`).get();
-    if (userSnap.data()?.role !== "admin") {
-      throw new HttpsError("permission-denied", "الإدارة فقط");
+    if (!isSupportRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "الدعم أو الإدارة فقط");
     }
 
     const ticketRef = db.doc(`supportTickets/${ticketId}`);

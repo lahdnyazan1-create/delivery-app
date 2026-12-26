@@ -23,6 +23,7 @@ import {
 } from "@/lib/orders";
 import { subscribeOrders, subscribeAllOrders, subscribeCourierOrders } from "@/lib/firestore";
 import type { Unsubscribe } from "firebase/firestore";
+import { isFullAdminRole } from "@/lib/roles";
 
 interface OrderState {
   orders: Order[];
@@ -72,7 +73,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
 
     let unsub: Unsubscribe;
 
-    if (role === "admin") {
+    if (isFullAdminRole(role)) {
       unsub = subscribeAllOrders((orders) => {
         set({ orders });
         const { activeOrder } = get();

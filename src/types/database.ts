@@ -1,4 +1,12 @@
-export type UserRole = "customer" | "admin" | "courier" | "vendor";
+export type UserRole =
+  | "customer"
+  | "admin"
+  | "super_admin"
+  | "support"
+  | "finance"
+  | "vendor"
+  | "staff"
+  | "courier";
 export type UserGender = "male" | "female";
 
 export interface UserProfile {

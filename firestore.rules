@@ -13,7 +13,11 @@ service cloud.firestore {
       return userData != null ? userData.role : null;
     }
     
-    function isAdmin() { return isSignedIn() && role() == 'admin'; }
+    // ✅ الأدوار: admin/super_admin = إدارة كاملة؛ finance وسupport قدرات
+    //    قراءة محددة فقط، ولا يملكان كتابة/إدارة مستخدمين.
+    function isAdmin() { return isSignedIn() && (role() == 'admin' || role() == 'super_admin'); }
+    function isFinance() { return isAdmin() || (isSignedIn() && role() == 'finance'); }
+    function isSupport() { return isAdmin() || (isSignedIn() && role() == 'support'); }
     function isCourier() { return isSignedIn() && role() == 'courier'; }
     function isVendor() { return isSignedIn() && role() == 'vendor'; }
     
@@ -110,13 +114,13 @@ service cloud.firestore {
     
     // ✅ السائق يقرأ ملفه فقط + الأدمن يقرأ الكل
     match /drivers/{driverId} { 
-      allow read: if isSignedIn() && (request.auth.uid == driverId || isAdmin()); 
+      allow read: if isSignedIn() && (request.auth.uid == driverId || isFinance()); 
       allow write: if isAdmin(); 
     }
     
     // ✅ محفظة السائق: القراءة للسائق نفسه والأدمن، الكتابة للأدمن فقط
     match /driverWallets/{driverId} { 
-      allow read: if isSignedIn() && (request.auth.uid == driverId || isAdmin()); 
+      allow read: if isSignedIn() && (request.auth.uid == driverId || isFinance()); 
       allow write: if isAdmin(); 
     }
 
@@ -158,13 +162,13 @@ service cloud.firestore {
     //    Cloud Functions (Admin SDK) وليست من المتصفح.
     match /supportTickets/{ticketId} {
       allow read: if isSignedIn() && (
-        resource.data.userId == request.auth.uid || isAdmin()
+        resource.data.userId == request.auth.uid || isSupport()
       );
       allow create, update, delete: if false;
 
       match /messages/{messageId} {
         allow read: if isSignedIn() && (
-          isAdmin() ||
+          isSupport() ||
           get(/databases/$(database)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
         );
         allow write: if false;
@@ -184,18 +188,19 @@ service cloud.firestore {
 
     // ✅ بيانات إعدادات المنصة المالية — للأدمن فقط
     match /platformSettings/{docId} {
-      allow read, write: if isAdmin();
+      allow read: if isAdmin() || isFinance();
+      allow write: if isAdmin();
     }
 
     // ✅ محفظة المنصة (العمولات) — قراءة أدمن فقط، كتابة من الدوال
     match /platformWallet/{docId} {
-      allow read: if isAdmin();
+      allow read: if isFinance();
       allow write: if false;
     }
 
     // ✅ مستحقات المطاعم — صاحب المطعم والأدمن
     match /restaurantWallets/{restaurantId} {
-      allow read: if isAdmin() || isRestaurantOwner(restaurantId);
+      allow read: if isFinance() || isRestaurantOwner(restaurantId);
       allow write: if false;
     }
 
@@ -207,14 +212,14 @@ service cloud.firestore {
 
     // ✅ سجل صرف مستحقات المطاعم — قراءة فقط، الكتابة من الدوال
     match /restaurantPayouts/{payoutId} {
-      allow read: if isAdmin()
+      allow read: if isFinance()
         || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId));
       allow write: if false;
     }
     
     // ✅ الدفتر المالي: الأدمن أو صاحب المطعم — الكتابة للدوال فقط
     match /ledger/{entryId} {
-      allow read: if isAdmin()
+      allow read: if isFinance()
         || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId))
         || (isSignedIn() && resource.data.driverId == request.auth.uid);
       allow write: if false;
@@ -222,7 +227,7 @@ service cloud.firestore {
 
     // ✅ سجل تسويات المندوب: الأدمن أو المندوب نفسه
     match /settlements/{settlementId} {
-      allow read: if isAdmin()
+      allow read: if isFinance()
         || (isSignedIn() && resource.data.driverId == request.auth.uid);
       allow write: if false;
     }
@@ -235,7 +240,7 @@ service cloud.firestore {
 
     // ✅ التقارير اليومية المجمّعة — للإدارة فقط، والكتابة من الدوال
     match /reports/{reportId} {
-      allow read: if isAdmin();
+      allow read: if isFinance();
       allow write: if false;
     }
 
