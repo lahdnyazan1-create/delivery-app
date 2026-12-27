@@ -136,3 +136,50 @@ describe("useCartStore — أكواد الخصم (عبر الخادم)", () => {
     );
   });
 });
+
+// ============================================================================
+// ✅ مفتاح نيّة الطلب (Idempotency): ثابت لإعادة المحاولة، جديد لأي طلب مختلف.
+//    هذا ما يمنع إنشاء طلبين عند الضغط المزدوج، ويمنع إرجاع طلب قديم مكان طلب
+//    جديد بعد تعديل السلة أو العنوان.
+// ============================================================================
+describe("مفتاح نيّة الطلب في السلة", () => {
+  it("يعيد نفس المفتاح عندما لا يتغيّر محتوى الطلب", () => {
+    useCartStore.getState().addToCart("a", "r1", "", [], 2);
+    const first = useCartStore.getState().getCheckoutKey();
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تعديل بنود السلة", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().addToCart("b", "r1");
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير كمية صنف", () => {
+    useCartStore.getState().addToCart("a", "r1", "", [], 1);
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().updateQuantity("a", 3);
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير عنوان التوصيل", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().setDeliveryAddressDetails("شارع جديد 5");
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("clearCart يصفّر المفتاح فلا يُعاد استخدامه لطلب لاحق", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().clearCart();
+    expect(useCartStore.getState().checkoutKey).toBeNull();
+    expect(useCartStore.getState().checkoutKeyFingerprint).toBeNull();
+  });
+});

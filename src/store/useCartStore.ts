@@ -18,6 +18,8 @@ interface CartState {
   orderNotes: string;
   /** ✅ مفتاح ثابت لنفس نيّة الطلب — يمنع إنشاء طلبين */
   checkoutKey: string | null;
+  /** ✅ بصمة محتوى الطلب المرتبطة بالمفتاح: تغيّر السلة/العنوان = نيّة جديدة */
+  checkoutKeyFingerprint: string | null;
 
   getCheckoutKey: () => string;
 
@@ -34,6 +36,42 @@ interface CartState {
   getCartTotal: () => { subtotal: number; discount: number; deliveryFee: number; total: number };
 }
 
+/**
+ * ✅ بصمة ثابتة لمحتوى نيّة الطلب (بدون أسعار — الخادم هو من يحسب المال).
+ *    الغرض منها فقط: هل هذه إعادة محاولة لنفس الطلب أم طلب جديد؟
+ */
+function cartFingerprint(state: {
+  cart: CartItem[];
+  cartRestaurantId: string | null;
+  appliedPromo: string | null;
+  selectedZoneId: string | null;
+  deliveryAddressDetails: string;
+  orderNotes: string;
+}): string {
+  const items = state.cart
+    .map((item) => ({
+      dishId: item.dishId,
+      quantity: item.quantity,
+      notes: item.notes || "",
+      addons: (item.selectedAddons || [])
+        .map((a: any) => ({ id: a?.id ?? null, price: Number(a?.price) || 0 }))
+        .sort((a: any, b: any) => String(a.id).localeCompare(String(b.id))),
+    }))
+    .sort((a, b) =>
+      a.dishId === b.dishId
+        ? JSON.stringify(a).localeCompare(JSON.stringify(b))
+        : a.dishId.localeCompare(b.dishId),
+    );
+  return JSON.stringify({
+    r: state.cartRestaurantId,
+    p: state.appliedPromo,
+    z: state.selectedZoneId,
+    a: state.deliveryAddressDetails.trim(),
+    n: state.orderNotes.trim(),
+    i: items,
+  });
+}
+
 export const useCartStore = create<CartState>()(
   persist(
     (set, get) => ({
@@ -46,15 +84,23 @@ export const useCartStore = create<CartState>()(
       deliveryAddressDetails: "",
       orderNotes: "",
       checkoutKey: null,
+      checkoutKeyFingerprint: null,
 
+      // ✅ المفتاح ثابت ما دامت نيّة الطلب نفسها (نفس السلة/الكود/المنطقة/
+      //    العنوان)، ويُستبدل تلقائياً عند أي تغيير. بهذا: الضغط المزدوج أو
+      //    إعادة المحاولة بعد انقطاع الشبكة لا تُنشئ طلباً ثانياً، وتعديل
+      //    السلة لا يُعيد طلباً قديماً على أنه الطلب الجديد.
       getCheckoutKey: () => {
-        const existing = get().checkoutKey;
-        if (existing) return existing;
+        const state = get();
+        const fingerprint = cartFingerprint(state);
+        if (state.checkoutKey && state.checkoutKeyFingerprint === fingerprint) {
+          return state.checkoutKey;
+        }
         const key =
           typeof crypto !== "undefined" && "randomUUID" in crypto
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        set({ checkoutKey: key });
+        set({ checkoutKey: key, checkoutKeyFingerprint: fingerprint });
         return key;
       },
 
@@ -86,7 +132,7 @@ export const useCartStore = create<CartState>()(
       replaceCartAndAdd: (dishId, restaurantId, notes = "", selectedAddons = [], quantity = 1) => {
         // ✅ يجب تصفير النسبة أيضاً — إبقاؤها كان يعرض خصماً وهمياً على السلة
         //    الجديدة لا يعترف به الخادم وقت الطلب
-        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null });
+        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null, checkoutKeyFingerprint: null });
       },
 
       // ✅ الحذف/التعديل يُميّزان نسخ الطبق (ملاحظات/إضافات مختلفة) —
@@ -112,7 +158,7 @@ export const useCartStore = create<CartState>()(
         set({ cart: newCart });
       },
 
-      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null }); },
+      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null, checkoutKeyFingerprint: null }); },
 
       // ✅ التحقق يتم عبر checkPromo Cloud Function — لم تعد قائمة الأكواد
       //    تُقرأ من العميل إطلاقاً (خصوصية + استحالة التعداد)
@@ -182,6 +228,7 @@ export const useCartStore = create<CartState>()(
         deliveryAddressDetails: state.deliveryAddressDetails,
         orderNotes: state.orderNotes,
         checkoutKey: state.checkoutKey,
+        checkoutKeyFingerprint: state.checkoutKeyFingerprint,
       }),
     },
   ),

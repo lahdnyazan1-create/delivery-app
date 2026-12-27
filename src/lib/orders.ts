@@ -132,6 +132,46 @@ export function newOperationId(): string {
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
+
+const OP_ID_PREFIX = "daghri.op.";
+
+/**
+ * ✅ معرّف عملية مالي محفوظ في المتصفح — نفس المعرّف يعود عند إعادة المحاولة
+ *    حتى بعد تحديث الصفحة أو انقطاع الشبكة، وبذلك لا تتكرر التسوية/الصرف.
+ *    النطاق (scope) يشمل الكيان والمبلغ: تغيير المبلغ = نيّة عملية جديدة.
+ */
+export function persistedOperationId(scope: string, ttlMs = 6 * 60 * 60_000): string {
+  if (typeof window === "undefined") return newOperationId();
+  const storageKey = `${OP_ID_PREFIX}${scope}`;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { id?: string; at?: number };
+      if (parsed?.id && typeof parsed.at === "number" && Date.now() - parsed.at < ttlMs) {
+        return parsed.id;
+      }
+    }
+    const id = newOperationId();
+    window.localStorage.setItem(storageKey, JSON.stringify({ id, at: Date.now() }));
+    return id;
+  } catch {
+    return newOperationId();
+  }
+}
+
+/** ✅ تنظيف معرّف العملية بعد نجاحها حتى لا يُعاد استخدامه لعملية مشابهة. */
+export function clearPersistedOperationId(scope: string) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(`${OP_ID_PREFIX}${scope}`);
+  } catch {
+    // التخزين معطّل (وضع خاص) — لا شيء نفعله، المعرّف في الذاكرة كافٍ
+  }
+}
+
+function moneyScope(value: number): string {
+  return (Math.round((Number.isFinite(value) ? value : 0) * 100) / 100).toFixed(2);
+}
 interface SettleDriverCashResult {
   ok: boolean;
   settlementId?: string;
@@ -152,15 +192,18 @@ export async function settleDriverCash(
   notes?: string,
   settlementId?: string,
 ): Promise<{ ok: boolean; message?: string; result?: SettleDriverCashResult }> {
+  const scope = `settle-driver:${driverId}:${moneyScope(amountReceived)}`;
   try {
     const res = await settleDriverCashFn({
       driverId,
       amountReceived,
       notes,
-      settlementId: settlementId || newOperationId(),
+      settlementId: settlementId || persistedOperationId(scope),
     });
+    clearPersistedOperationId(scope);
     return { ok: true, result: res.data };
   } catch (error: unknown) {
+    // المعرّف يبقى محفوظاً: إعادة المحاولة تُرجع نفس العملية لا تُنشئ ثانية
     return { ok: false, message: extractErrorMessage(error, "فشلت التسوية") };
   }
 }
@@ -412,12 +455,14 @@ export async function settleRestaurantPayable(
   };
 }> {
   try {
+    const scope = `payout:${restaurantId}:${moneyScope(amountPaid)}`;
     const res = await settleRestaurantPayableFn({
       restaurantId,
       amountPaid,
       notes,
-      payoutId: payoutId || newOperationId(),
+      payoutId: payoutId || persistedOperationId(scope),
     });
+    clearPersistedOperationId(scope);
     return { ok: true, result: res.data };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "فشل صرف المستحقات") };
@@ -425,30 +470,94 @@ export async function settleRestaurantPayable(
 }
 
 // ----------------------------------------------------------------------------
-// ✅ ترحيل عمولات المطاعم القديمة إلى المستند الخاص (إدارة فقط)
+// ✅ ترحيل عمولات المطاعم — واجهة الخادم الجديدة (فحص أولي → ترحيل → تنظيف
+//    → تحقق نهائي). كل نداء يعالج صفحة واحدة ويعيد الحالة الكاملة، لذا يمكن
+//    للواجهة عرض التقدم واستئناف العملية بعد انقطاع دون تكرار أي عملية.
 // ----------------------------------------------------------------------------
-export interface CommissionMigrationResult {
-  ok: boolean;
-  dryRun: boolean;
-  scanned: number;
-  pendingMigration: number;
-  migrated: number;
-  publicFieldsRemoved: number;
-  invalidSkipped: number;
-  complete: boolean;
+
+export type CommissionMigrationMode =
+  | "status"
+  | "preview"
+  | "move"
+  | "resolve"
+  | "cleanup"
+  | "verify"
+  | "reset";
+
+export type CommissionMigrationPhase =
+  | "idle"
+  | "previewing"
+  | "previewed"
+  | "moving"
+  | "moved"
+  | "cleaning"
+  | "completed";
+
+export interface CommissionMigrationIssue {
+  restaurantId: string;
+  kind: "conflict" | "invalid" | "error";
+  publicValue?: number | null;
+  privateValue?: number | null;
+  message?: string;
 }
 
-const migrateCommissionsFn = httpsCallable<
-  { dryRun?: boolean },
-  CommissionMigrationResult
+export interface CommissionMigrationState {
+  ok: boolean;
+  mode: CommissionMigrationMode;
+  phase: CommissionMigrationPhase;
+  hasMore: boolean;
+  scanned: number;
+  needsMove: number;
+  needsCleanup: number;
+  conflicts: number;
+  invalid: number;
+  noValue: number;
+  clean: number;
+  moved: number;
+  cleaned: number;
+  resolvedConflicts: number;
+  moveProcessed: number;
+  cleanupProcessed: number;
+  resolution: "keepPrivate" | "keepPublic" | null;
+  previewToken: string | null;
+  previewAt: number | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  issues: CommissionMigrationIssue[];
+  issuesTruncated: boolean;
+  errors: CommissionMigrationIssue[];
+  legacyFallbackActive: boolean;
+  canComplete?: boolean;
+  verified?: boolean;
+  blocking?: number;
+  remainingIssues?: CommissionMigrationIssue[];
+  pageProcessed?: number;
+  pageMoved?: number;
+  pageCleaned?: number;
+  pageErrors?: CommissionMigrationIssue[];
+}
+
+const commissionMigrationFn = httpsCallable<
+  {
+    mode: CommissionMigrationMode;
+    resolution?: "keepPrivate" | "keepPublic";
+    restart?: boolean;
+    confirmReset?: boolean;
+    pageSize?: number;
+  },
+  CommissionMigrationState
 >(functionsRegional, "migrateRestaurantCommissions");
 
-export async function migrateRestaurantCommissions(
-  dryRun = false,
-): Promise<{ ok: true; result: CommissionMigrationResult } | { ok: false; message: string }> {
+export async function runCommissionMigration(payload: {
+  mode: CommissionMigrationMode;
+  resolution?: "keepPrivate" | "keepPublic";
+  restart?: boolean;
+  confirmReset?: boolean;
+  pageSize?: number;
+}): Promise<{ ok: true; state: CommissionMigrationState } | { ok: false; message: string }> {
   try {
-    const res = await migrateCommissionsFn({ dryRun });
-    return { ok: true, result: res.data };
+    const res = await commissionMigrationFn(payload);
+    return { ok: true, state: res.data };
   } catch (error: unknown) {
     return {
       ok: false,
