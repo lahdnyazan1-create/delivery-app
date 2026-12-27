@@ -517,6 +517,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
           uid,
           subtotal,
           restaurantId,
+          zoneId,
           isFirstOrder: priorOrderSnap.empty,
         });
         discount = promoResult.discount;
@@ -592,7 +593,15 @@ export const placeOrder = onCall<PlaceOrderInput>(
           fingerprint: requestFingerprint,
         });
       }
-      if (validatedPromoCode) t.update(db.doc(`promoCodes/${validatedPromoCode}`), { usedBy: FieldValue.arrayUnion(uid) });
+      if (validatedPromoCode) {
+        // ✅ عدّادات استخدام وكلفة خصم تُحدَّث مع الطلب نفسه (نفس المعاملة)
+        t.update(db.doc(`promoCodes/${validatedPromoCode}`), {
+          usedBy: FieldValue.arrayUnion(uid),
+          usageCount: FieldValue.increment(1),
+          totalDiscount: FieldValue.increment(discount),
+          lastUsedAt: now,
+        });
+      }
 
       return { orderId: orderRef.id, order: { ...newOrder, id: orderRef.id }, duplicate: false };
     });
@@ -662,6 +671,9 @@ type PromoLike = {
   maxUses?: number;
   firstOrderOnly?: boolean;
   restaurantIds?: string[];
+  zoneIds?: string[];
+  usageCount?: number;
+  totalDiscount?: number;
   startsAt?: any;
   expiresAt?: any;
   usedBy?: string[];
@@ -673,6 +685,8 @@ function evaluatePromo(
     uid: string;
     subtotal: number;
     restaurantId: string;
+    /** منطقة التوصيل المختارة — تُستخدم لاستهداف مناطق محددة بالكود */
+    zoneId?: string | null;
     isFirstOrder: boolean;
   },
 ) {
@@ -699,6 +713,14 @@ function evaluatePromo(
     !promo.restaurantIds.includes(ctx.restaurantId)
   ) {
     throw new HttpsError("failed-precondition", "كود الخصم لا ينطبق على هذا المطعم");
+  }
+  // ✅ استهداف مناطق: كود بلا zoneIds يعمل في كل المناطق، وكود بمناطق
+  //    محددة يُرفض لأي منطقة أخرى (الحكم على الخادم لا في الواجهة).
+  if (Array.isArray(promo.zoneIds) && promo.zoneIds.length > 0) {
+    const zoneId = ctx.zoneId ? String(ctx.zoneId) : "";
+    if (!zoneId || !promo.zoneIds.includes(zoneId)) {
+      throw new HttpsError("failed-precondition", "كود الخصم غير متاح لمنطقة التوصيل المختارة");
+    }
   }
   if (promo.firstOrderOnly === true && !ctx.isFirstOrder) {
     throw new HttpsError("failed-precondition", "هذا الكود للطلب الأول فقط");
@@ -1356,10 +1378,12 @@ export const checkPromo = onCall(
       .where("userId", "==", uid)
       .limit(1)
       .get();
+    const zoneId = typeof request.data?.zoneId === "string" ? request.data.zoneId : "";
     const evaluated = evaluatePromo(promo as PromoLike, {
       uid,
       subtotal,
       restaurantId,
+      zoneId,
       isFirstOrder: priorOrderSnap.empty,
     });
 

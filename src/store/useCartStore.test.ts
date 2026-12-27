@@ -135,6 +135,17 @@ describe("useCartStore — أكواد الخصم (عبر الخادم)", () => {
       expect.objectContaining({ restaurantId: null, subtotal: 0 }),
     );
   });
+
+  it("يرسل منطقة التوصيل المختارة مع التحقق من الكود (استهداف المناطق)", async () => {
+    useCartStore.getState().addToCart("a", "r1");
+    useCartStore.getState().setSelectedZoneId("z1");
+    checkPromoCodeMock.mockResolvedValue({ ok: true, percentOff: 10 });
+    await useCartStore.getState().applyPromo("ZONE10");
+    expect(checkPromoCodeMock).toHaveBeenCalledWith(
+      "ZONE10",
+      expect.objectContaining({ zoneId: "z1", restaurantId: "r1" }),
+    );
+  });
 });
 
 // ============================================================================

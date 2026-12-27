@@ -580,6 +580,7 @@ export const addPromoCode = async (
     maxUses?: number;
     firstOrderOnly?: boolean;
     restaurantIds?: string[];
+    zoneIds?: string[];
   },
 ): Promise<void> => {
   const ref = doc(db, "promoCodes", code.trim().toUpperCase());
@@ -592,6 +593,9 @@ export const addPromoCode = async (
     maxUses: Math.max(0, Number(options?.maxUses) || 0),
     firstOrderOnly: options?.firstOrderOnly === true,
     restaurantIds: Array.isArray(options?.restaurantIds) ? options.restaurantIds : [],
+    zoneIds: Array.isArray(options?.zoneIds) ? options.zoneIds : [],
+    usageCount: 0,
+    totalDiscount: 0,
     active: true,
     createdAt: serverTimestamp(),
   });
@@ -608,6 +612,8 @@ export const updatePromoCode = async (
     maxDiscount: number;
     maxUses: number;
     firstOrderOnly: boolean;
+    restaurantIds: string[];
+    zoneIds: string[];
   }>,
 ) => {
   const ref = doc(db, "promoCodes", code);

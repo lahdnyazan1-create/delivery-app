@@ -15,7 +15,7 @@ import { inputClass, labelClass } from "./shared";
 import type { PromoCode } from "@/types/database";
 
 export function PromoCodesTab() {
-  const { restaurants } = useAppStore();
+  const { restaurants, zones } = useAppStore();
   // ---------------- Real Promo Codes state (منفصل عن promoTag الزخرفي) ----------------
   const [promoList, setPromoList] = useState<PromoCode[]>([]);
   const [promoListLoading, setPromoListLoading] = useState(false);
@@ -29,6 +29,7 @@ export function PromoCodesTab() {
     maxUses: 0,
     firstOrderOnly: false,
     restaurantIds: [] as string[],
+    zoneIds: [] as string[],
   });
   const [promoBusy, setPromoBusy] = useState(false);
   const [promoError, setPromoError] = useState("");
@@ -67,6 +68,7 @@ export function PromoCodesTab() {
         maxUses: promoForm.maxUses,
         firstOrderOnly: promoForm.firstOrderOnly,
         restaurantIds: promoForm.restaurantIds,
+        zoneIds: promoForm.zoneIds,
       });
       setPromoForm({
         code: "",
@@ -78,6 +80,7 @@ export function PromoCodesTab() {
         maxUses: 0,
         firstOrderOnly: false,
         restaurantIds: [],
+        zoneIds: [],
       });
       await loadPromoCodes();
     } catch (error: any) {
@@ -262,6 +265,28 @@ export function PromoCodesTab() {
                 ))}
               </select>
             </div>
+            <div className="col-span-2">
+              <label className={labelClass}>مناطق توصيل محددة (بلا اختيار = الكل)</label>
+              <select
+                multiple
+                size={3}
+                value={promoForm.zoneIds}
+                onChange={(e) =>
+                  setPromoForm({
+                    ...promoForm,
+                    zoneIds: Array.from(e.target.selectedOptions).map((o) => o.value),
+                  })
+                }
+                className={inputClass}
+              >
+                {zones.map((z) => (
+                  <option key={z.id} value={z.id}>{z.name}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] text-foreground-muted">
+                الكود المقيّد بمناطق يُرفض خادمياً لأي منطقة أخرى (checkPromo وplaceOrder).
+              </p>
+            </div>
             <label className="flex items-center gap-2 self-end pb-2 text-xs font-bold">
               <input
                 type="checkbox"
@@ -353,6 +378,11 @@ function PromoCard({
             {promo.maxUses ? ` · ${promo.usedBy?.length || 0}/${promo.maxUses}` : ""}
             {promo.firstOrderOnly ? " · أول طلب" : ""}
             {promo.restaurantIds?.length ? ` · ${promo.restaurantIds.length} مطعم` : ""}
+            {promo.zoneIds?.length ? ` · ${promo.zoneIds.length} منطقة` : ""}
+          </p>
+          <p className="mt-1 text-[10px] text-foreground-muted">
+            استُخدم {Number(promo.usageCount) || promo.usedBy?.length || 0} مرة · إجمالي الخصم
+            الممنوح {Number(promo.totalDiscount) || 0}
           </p>
         </div>
         <div className="flex items-center gap-2">

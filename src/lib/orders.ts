@@ -213,7 +213,7 @@ export async function settleDriverCash(
 // ----------------------------------------------------------------------------
 
 const checkPromoFn = httpsCallable<
-  { code: string; restaurantId?: string; subtotal?: number },
+  { code: string; restaurantId?: string; subtotal?: number; zoneId?: string },
   {
     ok: boolean;
     code: string;
@@ -230,6 +230,7 @@ export interface PromoCheckInput {
   code: string;
   restaurantId?: string | null;
   subtotal?: number;
+  zoneId?: string | null;
 }
 
 export interface PromoCheckResult {
@@ -244,13 +245,14 @@ export interface PromoCheckResult {
 
 export async function checkPromoCode(
   code: string,
-  context?: { restaurantId?: string | null; subtotal?: number },
+  context?: { restaurantId?: string | null; subtotal?: number; zoneId?: string | null },
 ): Promise<PromoCheckResult | { ok: false; message: string }> {
   try {
     const res = await checkPromoFn({
       code,
       restaurantId: context?.restaurantId || "",
       subtotal: context?.subtotal || 0,
+      zoneId: context?.zoneId || "",
     });
     return {
       ok: true,

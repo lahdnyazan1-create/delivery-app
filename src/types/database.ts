@@ -363,6 +363,11 @@ export interface PromoCode {
   maxUses?: number;
   firstOrderOnly?: boolean;
   restaurantIds?: string[];
+  /** مناطق توصيل مستهدفة — فارغة = كل المناطق */
+  zoneIds?: string[];
+  /** عدّادات استخدام تُحدَّث خادمياً مع كل طلب */
+  usageCount?: number;
+  totalDiscount?: number;
   usedBy?: string[];
   /** اختياري — Timestamp بداية/انتهاء صلاحية الكود */
   startsAt?: unknown;

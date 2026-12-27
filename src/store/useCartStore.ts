@@ -169,6 +169,8 @@ export const useCartStore = create<CartState>()(
         const result = await checkPromoCode(trimmed, {
           restaurantId: get().cartRestaurantId,
           subtotal,
+          // ✅ الكود قد يكون مقيّداً بمناطق — نرسل المنطقة المختارة
+          zoneId: get().selectedZoneId,
         });
         if (!result.ok) return { ok: false, message: result.message };
         const rule: import("@/lib/calcTotals").AppliedPromoRule | null =
