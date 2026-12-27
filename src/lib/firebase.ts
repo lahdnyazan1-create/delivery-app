@@ -26,6 +26,13 @@ const recaptchaSiteKey =
   process.env.NEXT_PUBLIC_RECAPTCHA_ENTERPRISE_SITE_KEY;
 if (recaptchaSiteKey && typeof window !== "undefined") {
   try {
+    // ✅ للتطوير المحلي فقط: رمز تصحيح App Check يُسجَّل في Firebase Console.
+    //    لا يُستخدم في الإنتاج (وجود المفتاح نفسه هو ما يحكم).
+    const debugToken = process.env.NEXT_PUBLIC_APPCHECK_DEBUG_TOKEN;
+    if (debugToken) {
+      (self as unknown as { FIREBASE_APPCHECK_DEBUG_TOKEN?: string }).FIREBASE_APPCHECK_DEBUG_TOKEN =
+        debugToken;
+    }
     initializeAppCheck(app, {
       // ✅ reCAPTCHA v3 مجاني — لا نستخدم Enterprise المدفوع بعد الحد المجاني
       provider: new ReCaptchaV3Provider(recaptchaSiteKey),

@@ -261,6 +261,11 @@ function VendorDashboardContent() {
                         🗓️ موعد التوصيل: {new Date(order.scheduledFor).toLocaleString("ar-EG")}
                       </span>
                     )}
+                    {order.restaurantClosedAtRelease && (
+                      <span className="mt-1 block rounded-lg bg-danger/15 px-2 py-1 text-[10px] font-bold text-danger">
+                        ⚠️ حُرِّر الطلب المجدول بينما المطعم مغلق — راجع الموعد أو ألغِ الطلب مع ذكر السبب
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-col items-end gap-1.5">
                     <span className="text-sm font-extrabold text-primary">{formatPrice(order.total)}</span>

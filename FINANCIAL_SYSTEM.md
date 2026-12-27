@@ -34,15 +34,38 @@ cashVariance      = collected - orderTotal
 - الإلغاء مسموح حسب المرحلة فقط (الزبون حتى `Accepted`، المطعم حتى `Assigned`،
   الأدمن لأي حالة غير منتهية) ويُحرَّر كود الخصم المستخدم.
 
+## مصدر العمولة (مصدر حقيقة واحد)
+`resolveCommissionPercent` في `functions/src/index.ts` هو المكان الوحيد الذي
+يقرر نسبة العمولة عند التسليم:
+1. `restaurantSettings/{id}.commissionPercent` (المصدر المعتمد).
+2. `restaurants/{id}.commissionPercent` — توافق مؤقت **فقط** إذا لم تكتمل
+   مراحل ترحيل العمولات (`systemMigrations/restaurantCommissions.phase !== completed`).
+3. `platformSettings/finance.defaultCommissionPercent` ثم صفر.
+الناتج يُخزَّن كـ `commissionPercent` + `commissionSource`
+(`settings|legacy_public|platform_default|none`) في `financials` وفي `ledger`،
+فيمكن تدقيق أي طلب بمعرفة أي مصدر استُخدم.
+
 ## التسويات
 - تسوية المندوب: `amountExpected = cashDueToAdmin`، `amountReceived` فعلي،
   `shortageCarried` يُرحَّل كدين، `overageCredit` يُضاف كرصيد.
 - سجل `settlements` + `ledger/{settlementId}` + محفظة في معاملة واحدة.
 - صرف المطعم: `restaurantPayouts` + `ledger` + خصم `pendingBalance`.
 - التكرار يعيد النتيجة الأصلية؛ لا يعيد الخصم.
+- كل تسوية/صرف يحمل `operationKey` + `requestFingerprint`
+  (نوع العملية + الكيان + المبلغ + المنفّذ). إعادة استخدام المعرّف بمبلغ
+  مختلف تُرفض صراحةً بدل إرجاع نتيجة عملية أخرى.
+- الواجهة تحفظ معرّف العملية في `localStorage` (`daghri.op.*`) وتُعيده عند
+  إعادة المحاولة حتى بعد تحديث الصفحة، وتُمسح بعد النجاح.
+- تسوية بصفر مقابل صفر مرفوضة (`failed-precondition`) — لا سجلات مالية فارغة.
 
 ## التقارير
 `reports/{date}` إصدار 2:
+- قفل لكل تاريخ (`reportLocks/{dateKey}`) يمنع بناء نفس اليوم بالتوازي.
+- كل تقرير يحمل `final`/`status` و`operationalBasis=createdAt`
+  و`financialBasis=deliveredAt` و`timeZone=Asia/Hebron`؛ والتصدير يمنع تقديم
+  تقرير غير مكتمل كنهائي.
+- `generateDailyReport` لا يستبدل تقريراً نهائياً إلا بـ `force=true`،
+  و`rebuildDailyReports` يعيد بناء نطاق (≤31 يوماً) مع `nextDate` للاستكمال.
 - `ordersCreated` حسب `createdAt`.
 - `deliveredCount` وGMV/العمولة/المطاعم/المناديب/الكاش حسب `deliveredAt`.
 - `cashShortfall` و`cashDueToAdmin`.

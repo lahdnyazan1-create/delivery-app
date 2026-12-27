@@ -64,6 +64,8 @@ service cloud.firestore {
         // ✅ get() بمفتاح افتراضي: مقارنة الحقل مباشرةً تفشل إذا كان
         //    غائباً عن المستند (resource.data.x يرمي خطأ = رفض دائم).
         && request.resource.data.get('referralCode', null) == resource.data.get('referralCode', null)
+        // ✅ deletionStatus/deletionStartedAt لا يُكتبان من العميل — الحذف
+        //    مراحله خادمية فقط حتى لا يعطّل أحد تنظيف بياناته أو يتجاوزه
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'age', 'gender', 'address', 'locationLabel', 'lat', 'lng', 'updatedAt', 'fcmTokens', 'defaultAddressId', 'favoriteRestaurants', 'favoriteDishes'])
         && request.resource.data.get('favoriteRestaurants', []) is list
         && request.resource.data.get('favoriteRestaurants', []).size() <= 100
@@ -219,7 +221,8 @@ service cloud.firestore {
 
     // ✅ إعدادات المطعم المالية/الخاصة (العمولة) — ليست عامة مثل مستند المطعم
     match /restaurantSettings/{restaurantId} {
-      allow read: if isAdmin() || isRestaurantOwner(restaurantId);
+      // ✅ المالية تحتاج نسبة العمولة لأغراض التقارير والتسويات
+      allow read: if isFinance() || isRestaurantOwner(restaurantId);
       allow write: if isAdmin();
     }
 
@@ -261,6 +264,22 @@ service cloud.firestore {
     match /idempotencyKeys/{keyId} {
       allow read: if false;
       allow write: if false;
+    }
+
+    // ✅ حالة ترحيل العمولات — قراءة للإدارة (شفافية) والكتابة من الدوال فقط
+    match /systemMigrations/{migrationId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ✅ أقفال بناء التقارير — لا وصول من العميل إطلاقاً
+    match /reportLocks/{dateKey} {
+      allow read, write: if false;
+    }
+
+    // ✅ عدّادات الحدّ المعدّل الدائم — داخلية فقط (تحتوي uid، لا PII)
+    match /rateLimits/{bucketId} {
+      allow read, write: if false;
     }
   }
 }

@@ -1,14 +1,37 @@
 # DATA_MIGRATIONS — Daghri Delivery
 
-## 1. العمولة من restaurants إلى restaurantSettings
-**الحالة:** دالة `migrateRestaurantCommissions` + زر في «المالية».
-1. انشر القواعد والفهارس والدوال.
-2. شغّل dry-run عبر الاستدعاء `{dryRun:true}` أو راجع العدد في الواجهة.
-3. شغّل الترحيل الفعلي: ينقل `commissionPercent` الصالح إلى
-   `restaurantSettings/{id}` ثم يحذف الحقل من مستند المطعم.
-4. تحقق من `restaurantSettings` لكل مطعم له عمولة، ثم اختبر طلباً تجريبياً.
-5. بعد التأكد يمكن إزالة fallback القديم من `updateOrderStatus` في دفعة لاحقة.
-> الترحيل idempotent: إعادة تشغيله لا تضر. المطاعم بلا حقل تُترك كما هي.
+## 1. العمولة من restaurants إلى restaurantSettings (ترحيل بمراحل)
+**الحالة:** مكتمل في الكود · يحتاج نشر الدوال + تشغيلاً يدوياً في مشروع الإنتاج.
+
+المراحل (كلها من تبويب «المالية» → لوحة «ترحيل عمولات المطاعم»، أو بالاستدعاء
+`migrateRestaurantCommissions({mode})`):
+
+| الوضع | ما يفعله | كتابة بيانات؟ |
+|---|---|---|
+| `preview` (Dry Run) | يفحص كل المطاعم ويصنّف: يحتاج نقل / يحتاج تنظيف / تعارض / قيمة غير صالحة / بلا عمولة | لا |
+| `move` | ينسخ القيمة العامة الصالحة إلى `restaurantSettings` ثم يعيد قراءتها للتحقق | نعم (خاص) |
+| `resolve` | يحفظ قرار التعارض: `keepPrivate` أو `keepPublic` | لا (قرار فقط) |
+| `cleanup` | يحذف الحقل العام فقط بعد التأكد من وجود قيمة خاصة مطابقة/محسومة | نعم (حذف عام) |
+| `verify` | فحص كامل بكل الصفحات؛ لا يُعلن الاكتمال مع أي سجل ناقص | لا |
+| `reset` | يمسح مؤشرات التقدم فقط (لا يعيد أي عمولة) | نعم (حالة) |
+
+خطوات التشغيل:
+1. انشر: `firebase deploy --only firestore:rules,firestore:indexes,storage,functions`.
+2. خذ نسخة احتياطية (`OPERATIONS.md`).
+3. `preview` حتى `hasMore=false` ثم راجع الأرقام والحالات المعروضة.
+4. `move` حتى النهاية، ثم احسم التعارضات، ثم `cleanup`، ثم `verify`.
+5. بعد `completed` فقط يتوقف fallback القديم تلقائياً في حساب العمولة
+   (`resolveCommissionPercent`) وتصبح `restaurantSettings` المصدر الوحيد.
+6. القيم غير الصالحة (خارج 0–100) تمنع الاكتمال: صحّحها من تبويب «المطاعم».
+
+ضمانات:
+- كل صفحة تُنفَّذ في استدعاء مستقل مع مؤشر محفوظ في
+  `systemMigrations/restaurantCommissions`؛ انقطاع الشبكة أو تجاوز المهلة
+  يُستأنف من نفس النقطة دون تكرار أو فقد.
+- قفل `lock` يمنع تشغيل صفحتين بالتوازي وينتهي تلقائياً بعد 5 دقائق.
+- لا يُحذف الحقل العام قبل كتابة القيمة الخاصة والتحقق من مطابقتها.
+- `commissionSource` يُسجَّل في `financials` و`ledger` لكل طلب مسلَّم لمعرفة
+  أي مصدر حُسبت منه العمولة.
 
 ## 2. التقرير المالي إصدار 2
 - أضف فهرس `orders(status ASC, deliveredAt ASC)`.
@@ -20,10 +43,24 @@
 ## 3. `idempotencyKeys`
 - فعّل TTL على `expireAt` (24 ساعة).
 - لا تحذف المجموعة يدوياً أثناء وجود طلبات قيد المعالجة.
+- كل مستند يحمل `type/entityId/amount/fingerprint`، وإعادة استخدام المفتاح
+  لطلب مختلف تُرفض (`already-exists`) بدل إرجاع طلب قديم.
 
-## 4. `accountDeletions`
-- سجل تدقيق بصمة UID (SHA-256 مختصرة)؛ لا يحتوي بريداً/هاتفاً/اسماً.
-- لا تحذفه لأغراض التدقيق؛ يمكن أرشفته لاحقاً.
+## 3.b أقفال وحدود جديدة تحتاج TTL (اختياري لكن موصى به)
+- `reportLocks/{dateKey}` → `expireAt` (3 دقائق): أقفال بناء التقارير.
+- `rateLimits/{action_uid_windowStart}` → `expireAt` (نافذتان): عدّادات الحدّ
+  المعدّل الدائم للعمليات الحساسة. كلاهما غير مقروء من العميل.
+
+## 4. `accountDeletions` (مراحل حذف الحساب)
+- لكل طلب حذف مستند `accountDeletions/{uidHash}` يحمل: `status`
+  (`in_progress|blocked|failed|completed`)، `phase`، `cursors`، `counts`،
+  `attempts`، `lastError`. لا يحتوي بريداً/هاتفاً/اسماً.
+- المراحل: `validate → orders → support → addresses → notifications →
+  ratings → profile → auth → done`. لا يُحذف مستند المستخدم أو حساب Auth
+  قبل إنهاء تنظيف البيانات.
+- الاستكمال: المستخدم يعيد الضغط على «حذف الحساب»، أو الإدارة تستخدم
+  `resumeAccountDeletion({uid})` (ترفض أي حساب بلا سجل حذف مسبق).
+- لا تحذف سجلات `accountDeletions` لأغراض التدقيق؛ يمكن أرشفتها لاحقاً.
 
 ## 5. تراجع/استعادة
 - قبل أي ترحيل: تصدير Firestore وفق `OPERATIONS.md`.

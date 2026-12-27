@@ -2,56 +2,102 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
+    // ========================================================================
+    // ✅ أدوار مركزية — نفس أدوار Firestore: admin/super_admin إدارة كاملة،
+    //    مالك المطعم وموظفه (staff) يديران مطعمهما فقط، والمندوب/الزبون
+    //    لا يرفعان صوراً إدارية. (سابقاً: admin فقط، فكان super_admin مرفوضاً
+    //    وموظف المطعم لا يستطيع رفع صور قائمته.)
+    // ========================================================================
+    function userDoc() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function role() {
+      return userDoc().role;
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
 
     function isAdmin() {
-      // ✅ Storage Rules تدعم قراءة Firestore مباشرة عبر firestore.get()
-      // (متاحة افتراضياً لمعظم مشاريع Firebase الحديثة)، فنتحقق من نفس
-      // حقل role المستخدم في users/{uid} تماماً مثل Firestore Rules.
-      return isSignedIn() &&
-        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isSignedIn() && (role() == 'admin' || role() == 'super_admin');
     }
 
-    // ✅ مالك المطعم أيضاً (كان الرفع للأدمن فقط)
+    function restaurantOwnerId(restaurantId) {
+      return firestore.get(/databases/(default)/documents/restaurants/$(restaurantId)).data.ownerId;
+    }
+
     function isRestaurantOwner(restaurantId) {
-      return isSignedIn() &&
-        firestore.get(/databases/(default)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+      return isSignedIn() && restaurantOwnerId(restaurantId) == request.auth.uid;
     }
 
-    // ✅ صورة طبق يملكها مالك مطعم الطبق
+    // ✅ موظف مطعم واحد فقط — يُقرأ من users/{uid}.restaurantId (لا من العميل)
+    function isRestaurantStaff(restaurantId) {
+      return isSignedIn()
+        && role() == 'staff'
+        && userDoc().restaurantId == restaurantId;
+    }
+
+    function canManageRestaurant(restaurantId) {
+      return isAdmin() || isRestaurantOwner(restaurantId) || isRestaurantStaff(restaurantId);
+    }
+
     function ownsDish(dishId) {
       let restaurantId = firestore.get(/databases/(default)/documents/dishes/$(dishId)).data.restaurantId;
-      return isRestaurantOwner(restaurantId);
+      return canManageRestaurant(restaurantId);
     }
 
-    // صور المطاعم والمنتجات: قراءة عامة (لعرضها بالتطبيق للجميع)
-    // وكتابة لأي مستخدم مسجّل دخول حالياً (يمكن تشديدها لاحقاً بـ custom
-    // claims إن رغبت بحصرها بالأدمن فقط من السيرفر).
+    function validImageUpload() {
+      return request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+    }
+
+    // ========================================================================
+    // ✅ صور المطاعم: قراءة عامة (تُعرض في التطبيق)، وكتابة للمالك/الموظف/
+    //    الإدارة فقط بعد التحقق من الحجم والنوع.
+    // ========================================================================
     match /restaurants/{restaurantId}/{fileName} {
       allow read: if true;
-      allow create, update: if (isAdmin() || isRestaurantOwner(restaurantId))
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
-      // ✅ الحذف لا يمرّ عبر request.resource (يكون null)
-      allow delete: if isAdmin() || isRestaurantOwner(restaurantId);
+      allow create, update: if canManageRestaurant(restaurantId) && validImageUpload();
+      // ✅ الحذف لا يمرّ عبر request.resource (يكون null) — حماية من حذف جماعي
+      allow delete: if canManageRestaurant(restaurantId);
     }
 
+    // ✅ صور الأطباق — تُربط بمطعم الطبق نفسه، لا بأي مطعم آخر
     match /dishes/{dishId}/{fileName} {
       allow read: if true;
-      allow create, update: if (isAdmin() || ownsDish(dishId))
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
-      allow delete: if isAdmin() || ownsDish(dishId);
+      allow create, update: if ownsDish(dishId) && validImageUpload();
+      allow delete: if ownsDish(dishId);
     }
 
+    // ✅ بانرات الصفحة الرئيسية: الإدارة فقط
     match /banners/{bannerId}/{fileName} {
       allow read: if true;
-      allow create, update: if isAdmin()
-                   && request.resource.size < 5 * 1024 * 1024
-                   && request.resource.contentType.matches('image/.*');
+      allow create, update: if isAdmin() && validImageUpload();
       allow delete: if isAdmin();
+    }
+
+    // ✅ مرفقات الدعم: الرفع للعميل صاحب التذكرة أو فريق الدعم، بحد 3MB
+    //    (لا تُستخدم كأرشيف عام — التذاكر غير قابلة للسرد العام)
+    match /support/{ticketId}/{fileName} {
+      allow read: if isSignedIn() && (
+        isAdmin() || role() == 'support'
+        || firestore.get(/databases/(default)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn()
+        && request.resource.size < 3 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*')
+        && (
+          isAdmin() || role() == 'support'
+          || firestore.get(/databases/(default)/documents/supportTickets/$(ticketId)).data.userId == request.auth.uid
+        );
+      allow update, delete: if isAdmin();
+    }
+
+    // ✅ أي مسار آخر: لا قراءة ولا كتابة (كان مفتوحاً ضمنياً بالمنطق القديم)
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

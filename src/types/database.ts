@@ -317,6 +317,9 @@ export interface Order {
   etaMinutes?: number;
   /** طلب مجدول: وقت التوصيل المطلوب ووقت تحريره للمطبخ (ms) */
   scheduledFor?: number | null;
+  /** ✅ حُرِّر الطلب المجدول بينما المطعم مغلق/لا يستقبل طلبات */
+  restaurantClosedAtRelease?: boolean;
+  restaurantClosedAtReleaseMessage?: string | null;
   scheduledReleaseAt?: number | null;
   customerName: string;
   customerPhone: string;

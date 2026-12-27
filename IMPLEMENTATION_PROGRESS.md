@@ -1,11 +1,60 @@
 # IMPLEMENTATION_PROGRESS — Daghri Delivery
 
-آخر تحديث: 2026-12-26 · الفرع `arena/08908043-delivery-app` · PR #5 مفتوح.
+آخر تحديث: 2026-12-26 (دفعة P0 للتحصين) · الفرع `arena/08908043-delivery-app` · PR #5 مفتوح.
 
 > المصدر الوحيد للحقيقة هو الكود. الحالة أدناه تصف ما نُفِّذ في المستودع، وليست
 > حالة بيئة إنتاج. لم يُنشر أي شيء ولم تُفعّل خدمات مدفوعة.
 
-## آخر دفعة (P2) — أكواد خصم متقدمة
+## آخر دفعة (P0) — تحصين المال والبيانات والتشغيل
+
+### تم تنفيذه (مكتمل في الكود)
+- **ترحيل عمولات بمراحل**: `preview` (Dry Run) → `move` → `resolve` → `cleanup`
+  → `verify`، مع مؤشر محفوظ لكل مرحلة وقفل يمنع التوازي، وتحقق إعادة قراءة
+  قبل أي حذف. الـfallback القديم يتوقف تلقائياً فقط عند `completed`.
+  واجهة كاملة في «المالية» (أرقام، تعارضات، قيم غير صالحة، تقدم، إعادة محاولة).
+- **مصدر عمولة واحد**: `resolveCommissionPercent` + `commissionSource` في
+  `financials`/`ledger`.
+- **Idempotency**: بصمة `stableStringify+sha256` لكل عملية؛ `placeOrder` يربط
+  المفتاح بمحتوى الطلب ويرفض إعادة استخدامه لسلة/عنوان/كود مختلف؛ التسويات
+  والصرف يخزنان `requestFingerprint` ويرفضان تغيير المبلغ بنفس المعرّف.
+  معرّف العملية يُحفظ في `localStorage` ويُمسح بعد النجاح، ومفتاح نيّة الطلب
+  في السلة مرتبط ببصمة المحتوى (لا طلب مكرر ولا طلب قديم مكان جديد).
+- **تقارير يومية**: قفل لكل تاريخ، `final/status` + أساس تشغيلي/مالي صريح،
+  منع إعادة بناء النهائي بلا `force`، `rebuildDailyReports` لنطاق ≤31 يوماً
+  مع `nextDate`، ومنع تصدير تقرير جزئي كنهائي (تصدير المكتملة فقط).
+- **حذف حساب بمراحل**: validate → orders → support → addresses → notifications
+  → ratings → profile → auth → done، محفوظة في `accountDeletions/{uidHash}`
+  مع مؤشرات/إحصاءات/مهلة، ومنع الحذف مع طلب نشط، ومنع طلبات جديدة أثناء
+  الحذف، واستكمال يدوي آمن للإدارة (`resumeAccountDeletion`).
+- **قواعد Storage**: `super_admin` مدعوم، و`staff` يرفع صور مطعمه فقط، وحد
+  حجم/نوع، وأي مسار غير معرّف مرفوض.
+- **قواعد Firestore**: `systemMigrations` قراءة للإدارة، `reportLocks` و
+  `rateLimits` مغلقة تماماً، `restaurantSettings` متاحة للمالية، ومنع كتابة
+  `deletionStatus` من العميل.
+- **حدّ معدّل دائم** في Firestore للعمليات الحساسة (بجانب حدّ الذاكرة)،
+  و**App Check**: تهيئة تلقائية + `ENFORCE_APP_CHECK` موثّق + رمز تصحيح محلي.
+- **الطلبات المجدولة**: لا سقف 50 صلباً (صفحات + ميزانية زمنية)، وتسجيل
+  `restaurantClosedAtRelease` + إشعار المطعم والإدارة عند التحرير والمطعم مغلق.
+- فهارس جديدة: `orders(userId,status)` و`supportTickets(userId,createdAt)`.
+
+### يحتاج خطوة خارجية
+- نشر `firestore:rules, firestore:indexes, storage, functions`.
+- تشغيل مراحل الترحيل يدوياً في مشروع الإنتاج (Dry Run أولاً).
+- تفعيل TTL على `idempotencyKeys.expireAt` و`reportLocks.expireAt`
+  و`rateLimits.expireAt`.
+- App Check: تسجيل تطبيق الويب ثم `ENFORCE_APP_CHECK=true` بعد المراقبة.
+
+### يحتاج تحققاً خارجياً
+- Rules/Storage على Emulator (يتطلب Java غير متوفر في بيئة العمل الحالية).
+- الترحيل وIdempotency على مشروع Firebase حي (لم يُنفَّذ أي شيء على الإنتاج).
+
+### غير مكتمل (يحتاج دفعات لاحقة)
+- مناطق مستهدفة لأكواد الخصم (`zoneIds`)، وتعديل كل حقول الكود بعد الإنشاء.
+- برنامج الولاء، تقوية الإحالات، أطر مزودي الدفع/الخرائط/الرسائل.
+- تقسيم `functions/src/index.ts` إلى وحدات، Outbox للإشعارات، فواتير PDF،
+  مراقبة/نسخ احتياطي مؤتمتة، تحسين PWA/Core Web Vitals.
+
+## الدفعة السابقة (P2) — أكواد خصم متقدمة
 
 ### تم تنفيذه
 - كود الخصم يدعم: `percent|fixed`, `amountOff`, `minOrder`, `maxDiscount`,

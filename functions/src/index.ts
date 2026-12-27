@@ -180,6 +180,46 @@ function assertRateLimit(uid: string, action: string, max: number, windowMs: num
 }
 
 /**
+ * ✅ حدّ معدّل دائم في Firestore للعمليات الحساسة (تسويات، صرف مستحقات،
+ *    تقارير، حذف حساب، ترحيل عمولات). الحدّ في الذاكرة وحده يُلتف عليه
+ *    بإعادة تشغيل الـinstance أو توزيع الطلبات على نسخ متعددة.
+ *    التكلفة: قراءة + كتابة واحدة لكل استدعاء، والعمليات المحمية قليلة.
+ *    الحقول: action/uid/windowStart/count + expireAt (TTL مقترح).
+ */
+async function assertDurableRateLimit(
+  uid: string,
+  action: string,
+  max: number,
+  windowMs: number,
+) {
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const ref = db.doc(`rateLimits/${action}_${uid}_${windowStart}`);
+  const count = await db.runTransaction(async (t) => {
+    const snap = await t.get(ref);
+    const current = Number(snap.data()?.count) || 0;
+    if (current >= max) return current + 1;
+    t.set(
+      ref,
+      {
+        action,
+        uid,
+        windowStart,
+        count: current + 1,
+        expireAt: Timestamp.fromMillis(windowStart + windowMs * 2),
+      },
+      { merge: true },
+    );
+    return current + 1;
+  });
+  if (count > max) {
+    throw new HttpsError(
+      "resource-exhausted",
+      "محاولات كثيرة على عملية حساسة — انتظر قليلاً ثم أعد المحاولة",
+    );
+  }
+}
+
+/**
  * توليد كود دعوة فريد للشوفير
  */
 function generateReferralCode(): string {
@@ -1428,6 +1468,7 @@ export const settleDriverCash = onCall(
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
     assertRateLimit(uid, "settleDriverCash", 20, 60_000);
+    await assertDurableRateLimit(uid, "settleDriverCash", 10, 60_000);
     const { driverId, amountReceived, notes, settlementId } = request.data || {};
     if (typeof driverId !== "string" || !driverId) {
       throw new HttpsError("invalid-argument", "معرّف السائق مطلوب");
@@ -1590,6 +1631,7 @@ export const settleRestaurantPayable = onCall(
     if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
 
     assertRateLimit(uid, "settleRestaurantPayable", 20, 60_000);
+    await assertDurableRateLimit(uid, "settleRestaurantPayable", 10, 60_000);
     const { restaurantId, amountPaid, notes, payoutId } = request.data || {};
     if (typeof restaurantId !== "string" || !restaurantId) {
       throw new HttpsError("invalid-argument", "معرّف المطعم مطلوب");
@@ -2565,7 +2607,13 @@ async function runAccountDeletion(params: {
       status: e?.code === "failed-precondition" ? "blocked" : "failed",
       lastError: message,
     }).catch(() => undefined);
-    throw e;
+    if (e instanceof HttpsError) throw e;
+    // ✅ لا تُسرَّب تفاصيل داخلية للمستخدم — تُسجَّل في سجل التدقيق فقط
+    console.error("[account-deletion] failed:", e);
+    throw new HttpsError(
+      "internal",
+      "تعذّر إكمال حذف الحساب — أعد المحاولة، أو استخدم الاستكمال اليدوي من الدعم",
+    );
   }
 }
 
@@ -2575,6 +2623,7 @@ export const deleteMyAccount = onCall(
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
     assertRateLimit(uid, "deleteMyAccount", 6, 10 * 60_000);
+    await assertDurableRateLimit(uid, "deleteMyAccount", 3, 10 * 60_000);
     return runAccountDeletion({ uid, requestedBy: "self" });
   },
 );
@@ -2598,6 +2647,7 @@ export const resumeAccountDeletion = onCall<{ uid?: string }>(
       throw new HttpsError("invalid-argument", "معرّف المستخدم غير صالح");
     }
     assertRateLimit(adminUid, "resumeAccountDeletion", 10, 60_000);
+    await assertDurableRateLimit(adminUid, "resumeAccountDeletion", 5, 60_000);
 
     const auditSnap = await db.doc(`accountDeletions/${uidHashOf(targetUid)}`).get();
     if (!auditSnap.exists) {
@@ -2893,6 +2943,7 @@ export const generateDailyReport = onCall<{ date?: string; force?: boolean }>(
       throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
     assertRateLimit(uid, "generateDailyReport", 12, 60_000);
+    await assertDurableRateLimit(uid, "generateDailyReport", 6, 60_000);
     const requested = typeof request.data?.date === "string" ? request.data.date : "";
     const dateKey = requested || previousDateKey(localDateKey());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
@@ -2950,6 +3001,7 @@ export const rebuildDailyReports = onCall<{
       throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
     assertRateLimit(uid, "rebuildDailyReports", 6, 60_000);
+    await assertDurableRateLimit(uid, "rebuildDailyReports", 3, 60_000);
 
     const isDate = (v: unknown): v is string =>
       typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -3363,6 +3415,7 @@ export const migrateRestaurantCommissions = onCall<{
       throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
     }
     assertRateLimit(uid, "migrateRestaurantCommissions", 30, 60_000);
+    await assertDurableRateLimit(uid, "migrateRestaurantCommissions", 20, 60_000);
 
     const requestedMode = request.data?.mode as CommissionMode | undefined;
     const mode: CommissionMode =
@@ -3806,15 +3859,30 @@ export const releaseScheduledOrders = onSchedule(
   },
   async () => {
     const nowMs = Date.now();
-    const due = await db.collection("orders")
-      .where("status", "==", "Scheduled")
-      .where("scheduledReleaseAt", "<=", nowMs)
-      .limit(50)
-      .get();
-    if (due.empty) return;
+    // ✅ لا سقف 50 صلباً: نقرأ الصفحات حتى نهاية الطلبات المستحقة أو انتهاء
+    //    الميزانية الزمنية، وإلا تأخرت الطلبات المجدولة عند الذروة.
+    const deadline = nowMs + 100_000;
+    const dueDocs: any[] = [];
+    let cursor: any = null;
+    for (;;) {
+      let q = db.collection("orders")
+        .where("status", "==", "Scheduled")
+        .where("scheduledReleaseAt", "<=", Date.now())
+        .orderBy("scheduledReleaseAt", "asc")
+        .limit(100);
+      if (cursor) q = q.startAfter(cursor);
+      const snap = await q.get();
+      dueDocs.push(...snap.docs);
+      if (snap.size < 100) break;
+      cursor = snap.docs[snap.size - 1];
+      if (Date.now() > deadline || dueDocs.length >= 1000) break;
+    }
+    if (dueDocs.length === 0) return;
 
     let released = 0;
-    for (const docSnap of due.docs) {
+    let skippedClosed = 0;
+    for (const docSnap of dueDocs) {
+      if (Date.now() > deadline) break;
       const orderId = docSnap.id;
       const outcome = await db.runTransaction(async (t) => {
         const orderRef = db.doc(`orders/${orderId}`);
@@ -3858,7 +3926,56 @@ export const releaseScheduledOrders = onSchedule(
       const { order, preferred } = outcome;
       try {
         const restSnap = await db.doc(`restaurants/${order.restaurantId}`).get();
-        const ownerId = restSnap.data()?.ownerId;
+        const restData = restSnap.data() || {};
+        const ownerId = restData.ownerId;
+
+        // ✅ المطعم قد يكون أغلق أو غيّر ساعات عمله بعد إنشاء الطلب المجدول.
+        //    لا نُسقط الطلب ولا نُلغيه من تلقاء أنفسنا: نحرّره مع علامة
+        //    واضحة + إشعار لصاحب المطعم والإدارة ليقررا (إلغاء/تأجيل).
+        const closedNow =
+          restData.active === false ||
+          restData.acceptingOrders === false ||
+          !isWithinOpeningHours(restData.openingHours, new Date());
+        if (closedNow) {
+          skippedClosed += 1;
+          const nowTs = Timestamp.now();
+          await db.doc(`orders/${orderId}`).set(
+            {
+              restaurantClosedAtRelease: true,
+              restaurantClosedAtReleaseMessage:
+                "المطعم مغلق/لا يستقبل طلبات وقت تحرير الطلب المجدول — يحتاج قراراً (تأجيل أو إلغاء).",
+              updatedAt: nowTs,
+            },
+            { merge: true },
+          );
+          await notifyOnce(
+            `${orderId}_scheduled_closed_notice`,
+            ownerId || "admin",
+            "طلب مجدول والمطعم مغلق ⚠️",
+            `تحرير الطلب المجدول تم بينما المطعم لا يستقبل طلبات. راجع الطلب وقرر التأجيل أو الإلغاء.`,
+            "scheduled_order_closed",
+            orderId,
+            { title: "طلب مجدول ⚠️", body: "المطعم مغلق — راجع الطلب المجدول.", data: { url: "/vendor" } },
+          );
+          const admins = await db
+            .collection("users")
+            .where("role", "in", ["admin", "super_admin"])
+            .limit(10)
+            .get();
+          await Promise.all(
+            admins.docs.map((a) =>
+              notifyOnce(
+                `${orderId}_scheduled_closed_admin_${a.id}`,
+                a.id,
+                "طلب مجدول حُرِّر والمطعم مغلق",
+                `الطلب ${orderId.slice(-6)} من ${order.restaurantName || "مطعم"} حُرِّر خارج ساعات العمل.`,
+                "scheduled_order_closed",
+                orderId,
+                { title: "طلب مجدول ⚠️", body: "راجع الطلبات المجدولة المحررة.", data: { url: "/admin" } },
+              ),
+            ),
+          );
+        }
         if (ownerId) {
           await notifyOnce(
             `${orderId}_scheduled_release_restaurant`,
@@ -3885,7 +4002,9 @@ export const releaseScheduledOrders = onSchedule(
         console.warn(`[scheduled] notification failed for ${orderId}`, e);
       }
     }
-    console.log(`[scheduled] released ${released}/${due.size}`);
+    console.log(
+      `[scheduled] released ${released}/${dueDocs.length} (مطاعم مغلقة: ${skippedClosed})`,
+    );
   },
 );
 
