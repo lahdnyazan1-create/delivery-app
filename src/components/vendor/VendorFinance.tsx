@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Wallet } from "lucide-react";
+import { Download, Wallet } from "lucide-react";
 import { collection, doc, getDoc, getDocs, limit, orderBy, query, where } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import { formatPrice } from "@/constants/currency";
+import { downloadCsv, stampForFilename } from "@/lib/csv";
 import type { RestaurantWallet } from "@/types/database";
 
 interface Entry {
@@ -66,6 +67,22 @@ export function VendorFinance({ restaurantId }: { restaurantId: string }) {
     };
   }, [restaurantId]);
 
+  const exportStatement = () => {
+    const rows: (string | number)[][] = [
+      ["النوع", "الطلب", "قيمة الطلب", "عمولة المنصة", "صافي المطعم", "المبلغ المصروف", "التاريخ"],
+      ...entries.map((e) => [
+        e.type === "restaurant_payout" ? "صرف مستحقات" : "تسليم طلب",
+        e.orderId || "",
+        e.orderTotal || 0,
+        e.platformCommission || 0,
+        e.restaurantPayable || 0,
+        e.amountPaid || 0,
+        e.createdAt ? new Date(Number(e.createdAt)).toISOString() : "",
+      ]),
+    ];
+    downloadCsv(`restaurant-statement-${restaurantId}-${stampForFilename()}.csv`, rows);
+  };
+
   if (loading) {
     return <p className="glass rounded-2xl p-6 text-center text-xs text-foreground-muted">جارٍ التحميل…</p>;
   }
@@ -86,7 +103,17 @@ export function VendorFinance({ restaurantId }: { restaurantId: string }) {
       </div>
 
       <div className="glass rounded-2xl p-4">
-        <h3 className="mb-3 text-sm font-bold">آخر الحركات ({entries.length})</h3>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h3 className="text-sm font-bold">آخر الحركات ({entries.length})</h3>
+          <button
+            type="button"
+            onClick={exportStatement}
+            disabled={entries.length === 0}
+            className="flex items-center gap-1 rounded-lg border border-glass-border bg-secondary px-2.5 py-1.5 text-[11px] font-bold text-foreground disabled:opacity-50"
+          >
+            <Download className="size-3.5" /> كشف CSV
+          </button>
+        </div>
         {entries.length === 0 ? (
           <p className="text-xs text-foreground-muted">لا حركات مالية بعد.</p>
         ) : (

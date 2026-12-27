@@ -25,6 +25,7 @@ import {
   ChevronUp,
   Wallet,
   MessageCircle,
+  Download,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { RequireRole } from "@/components/auth/RequireRole";
@@ -34,6 +35,7 @@ import { getMyReferralCode, respondToCourierInvite } from "@/lib/orders";
 import { db } from "@/lib/firebase";
 import { doc, getDoc } from "firebase/firestore";
 import { formatPrice } from "@/constants/currency";
+import { downloadCsv, stampForFilename } from "@/lib/csv";
 import { orderWhatsAppMessage, whatsappUrl } from "@/lib/contact";
 import type { Order } from "@/types/database";
 
@@ -182,6 +184,21 @@ function DriverDashboardContent() {
     (sum, o) => sum + (o.paymentMethod === "CASH" ? o.total : 0),
     0,
   );
+
+  const exportEarningsCsv = () => {
+    const rows: (string | number)[][] = [
+      ["الطلب", "المطعم", "العميل", "الإجمالي", "طريقة الدفع", "التاريخ"],
+      ...deliveredHistory.map((o) => [
+        o.id,
+        o.restaurantName,
+        o.customerName || "",
+        o.total,
+        o.paymentMethod || "CASH",
+        o.createdAt ? new Date(o.createdAt).toISOString() : "",
+      ]),
+    ];
+    downloadCsv(`courier-earnings-${user?.uid || "me"}-${stampForFilename()}.csv`, rows);
+  };
 
   const handleClaim = async (orderId: string) => {
     if (!user) return;
@@ -439,7 +456,17 @@ function DriverDashboardContent() {
           </div>
 
           <div>
-            <h3 className="mb-2 text-sm font-bold">سجل التوصيلات ({deliveredHistory.length})</h3>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold">سجل التوصيلات ({deliveredHistory.length})</h3>
+              <button
+                type="button"
+                onClick={exportEarningsCsv}
+                disabled={deliveredHistory.length === 0}
+                className="flex items-center gap-1 rounded-lg border border-glass-border bg-secondary px-2.5 py-1.5 text-[11px] font-bold text-foreground disabled:opacity-50"
+              >
+                <Download className="size-3.5" /> كشف CSV
+              </button>
+            </div>
             {deliveredHistory.length === 0 ? (
               <div className="glass rounded-2xl p-6 text-center text-xs text-foreground-muted">
                 لا توجد توصيلات مكتملة بعد
