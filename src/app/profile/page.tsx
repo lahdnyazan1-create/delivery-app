@@ -39,7 +39,11 @@ export default function ProfilePage() {
     restaurants,
   } = useAppStore();
   const ownedRestaurant = user
-    ? restaurants.find((r) => r.ownerId === user.uid)
+    ? restaurants.find(
+        (r) =>
+          r.ownerId === user.uid ||
+          (user.role === "staff" && r.id === user.restaurantId),
+      )
     : null;
   const cartCount = cart.reduce((sum: number, item: any) => sum + item.quantity, 0);
   const [draftAddress, setDraftAddress] = useState<string | null>(null);

@@ -663,12 +663,13 @@ export const updateOrderStatus = onCall(
         if (!canCancel && orderData.userId === uid) {
           canCancel = customerAllowed.includes(currentStatus);
         }
-        if (!canCancel && role === "vendor" && orderData.restaurantId) {
+        if (!canCancel && (role === "vendor" || role === "staff") && orderData.restaurantId) {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
-          canCancel =
-            restSnap.exists &&
-            restSnap.data()?.ownerId === uid &&
-            vendorAllowed.includes(currentStatus);
+          const managesRestaurant =
+            role === "staff"
+              ? userSnap.data()?.restaurantId === orderData.restaurantId
+              : restSnap.exists && restSnap.data()?.ownerId === uid;
+          canCancel = managesRestaurant && vendorAllowed.includes(currentStatus);
         }
         if (!canCancel) {
           throw new HttpsError(
@@ -690,9 +691,12 @@ export const updateOrderStatus = onCall(
       // ✅ رفض المطعم للطلب (Pending → Rejected) قبل بدء التحضير.
       if (newStatus === "Rejected") {
         let authorized = isFullAdminRole(role);
-        if (!authorized && role === "vendor" && orderData.restaurantId) {
+        if (!authorized && (role === "vendor" || role === "staff") && orderData.restaurantId) {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
-          authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
+          authorized =
+            role === "staff"
+              ? userSnap.data()?.restaurantId === orderData.restaurantId
+              : restSnap.exists && restSnap.data()?.ownerId === uid;
         }
         if (!authorized) {
           throw new HttpsError("permission-denied", "فقط المطعم يمكنه رفض الطلب");
@@ -1018,9 +1022,12 @@ export const updateOrderStatus = onCall(
         newStatus === "Ready"
       ) {
         let authorized = isFullAdminRole(role);
-        if (!authorized && role === "vendor") {
+        if (!authorized && (role === "vendor" || role === "staff")) {
           const restSnap = await t.get(db.doc(`restaurants/${orderData.restaurantId}`));
-          authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
+          authorized =
+            role === "staff"
+              ? userSnap.data()?.restaurantId === orderData.restaurantId
+              : restSnap.exists && restSnap.data()?.ownerId === uid;
         }
         if (!authorized) {
           throw new HttpsError("permission-denied", "غير مصرح بتغيير حالة هذا الطلب");
@@ -1191,9 +1198,12 @@ export const requestCourier = onCall(
     const userSnap = await db.doc(`users/${uid}`).get();
     const role = userSnap.data()?.role;
     let authorized = isFullAdminRole(role);
-    if (!authorized && role === "vendor") {
+    if (!authorized && (role === "vendor" || role === "staff")) {
       const restSnap = await db.doc(`restaurants/${orderData.restaurantId}`).get();
-      authorized = restSnap.exists && restSnap.data()?.ownerId === uid;
+      authorized =
+        role === "staff"
+          ? userSnap.data()?.restaurantId === orderData.restaurantId
+          : restSnap.exists && restSnap.data()?.ownerId === uid;
     }
     if (!authorized) throw new HttpsError("permission-denied", "غير مصرح بطلب مندوب لهذا الطلب");
 

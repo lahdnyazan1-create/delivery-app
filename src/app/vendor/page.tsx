@@ -22,7 +22,16 @@ function VendorDashboardContent() {
   const router = useRouter();
   const { user, logoutUser, restaurants, updateOrderStatus } = useAppStore();
 
-  const myRestaurant = useMemo(() => restaurants.find((r) => r.ownerId === user?.uid), [restaurants, user]);
+  const myRestaurant = useMemo(
+    () =>
+      restaurants.find(
+        (r) =>
+          r.ownerId === user?.uid ||
+          (user?.role === "staff" && r.id === user?.restaurantId),
+      ),
+    [restaurants, user],
+  );
+  const canViewFinance = user?.role !== "staff";
   const [orders, setOrders] = useState<Order[]>([]);
   const [tab, setTab] = useState<"active" | "scheduled" | "history" | "menu" | "finance">("active");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
@@ -211,13 +220,17 @@ function VendorDashboardContent() {
         <button type="button" onClick={() => setTab("menu")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "menu" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           القائمة
         </button>
-        <button type="button" onClick={() => setTab("finance")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "finance" ? "bg-primary text-white" : "text-foreground-muted"}`}>
-          المالية
-        </button>
+        {canViewFinance && (
+          <button type="button" onClick={() => setTab("finance")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "finance" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+            المالية
+          </button>
+        )}
       </div>
 
       {tab === "menu" && <MenuManager restaurantId={myRestaurant.id} />}
-      {tab === "finance" && <VendorFinance restaurantId={myRestaurant.id} />}
+      {tab === "finance" && canViewFinance && (
+        <VendorFinance restaurantId={myRestaurant.id} />
+      )}
 
       {tab !== "menu" && tab !== "finance" && (
       <section className="space-y-3 pb-8">
@@ -374,7 +387,7 @@ function VendorDashboardContent() {
 
 export default function VendorDashboard() {
   return (
-    <RequireRole role="vendor">
+    <RequireRole roles={["vendor", "staff"]}>
       <VendorDashboardContent />
     </RequireRole>
   );

@@ -7,12 +7,14 @@ import { useEffect, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { useToastStore } from "@/store/useToastStore";
 import { useAuthStore } from "@/store/useAuthStore";
+import { useAppStore } from "@/store/useAppStore";
 import { UserRole, UserProfile } from "@/types/database";
 import { ROLE_LABELS_AR, isFullAdminRole } from "@/lib/roles";
 import {
   setUserRole,
   fetchAllUsers,
   deleteUserDoc,
+  setUserRestaurant,
 } from "@/lib/firestore";
 
 const GENDER_LABEL: Record<string, string> = {
@@ -22,6 +24,7 @@ const GENDER_LABEL: Record<string, string> = {
 
 export function CustomersTab() {
   const currentUid = useAuthStore((s) => s.user?.uid);
+  const { restaurants } = useAppStore();
 
   // ---------------- Users state ----------------
   const [usersList, setUsersList] = useState<UserProfile[]>([]);
@@ -35,6 +38,21 @@ export function CustomersTab() {
     } catch (error) {
       console.error("Failed to update role", error);
       useToastStore.getState().error("فشل تغيير الدور. تأكد أنك أدمن.");
+    }
+  };
+
+  const handleRestaurantChange = async (uid: string, restaurantId: string) => {
+    try {
+      await setUserRestaurant(uid, restaurantId || null);
+      setUsersList((prev) =>
+        prev.map((u) =>
+          u.uid === uid ? { ...u, restaurantId: restaurantId || null } : u,
+        ),
+      );
+      useToastStore.getState().success("تم ربط الموظف بالمطعم");
+    } catch (error) {
+      console.error("Failed to update staff restaurant", error);
+      useToastStore.getState().error("فشل ربط المطعم");
     }
   };
 
@@ -152,6 +170,22 @@ export function CustomersTab() {
                         </option>
                       ))}
                     </select>
+                    {u.role === "staff" && (
+                      <select
+                        value={u.restaurantId || ""}
+                        onChange={(e) =>
+                          handleRestaurantChange(u.uid, e.target.value)
+                        }
+                        className="mt-1 w-full rounded-md bg-secondary px-1 py-1 text-[10px] text-foreground-muted outline-none"
+                      >
+                        <option value="">اربط مطعماً…</option>
+                        {restaurants.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="p-3 text-xs text-foreground-muted">
                     {u.createdAt ? new Date(u.createdAt).toLocaleDateString("ar-EG") : "—"}

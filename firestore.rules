@@ -30,6 +30,18 @@ service cloud.firestore {
       return isSignedIn() && restaurantId != null && restaurantOwnerId(restaurantId) == request.auth.uid; 
     }
 
+    // ✅ موظف المطعم (staff) مُسند لمطعم واحد عبر users/{uid}.restaurantId.
+    function isRestaurantStaff(restaurantId) {
+      return isSignedIn() && restaurantId != null
+        && role() == 'staff'
+        && getUserData().get('restaurantId', null) == restaurantId;
+    }
+
+    // ✅ إدارة تشغيلية للمطعم (قائمة/طلبات/فتح وإغلاق) — بلا مالية.
+    function canManageRestaurant(restaurantId) {
+      return isRestaurantOwner(restaurantId) || isRestaurantStaff(restaurantId);
+    }
+
     match /users/{userId} {
       // ✅ المستخدم يقرأ ملفه والأدمن يقرأ الكل فقط.
       //    هاتف المندوب المطلوب للاتصال يُنسخ إلى مستند الطلب عبر الدالة.
@@ -83,7 +95,7 @@ service cloud.firestore {
       allow create: if isAdmin();
       // ✅ مالك المطعم يمكنه فتح/إغلاق مطعمه (active فقط)
       allow update: if isAdmin()
-        || (isRestaurantOwner(restaurantId)
+        || (canManageRestaurant(restaurantId)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active', 'acceptingOrders', 'openingHours', 'updatedAt']));
       allow delete: if isAdmin();
     }
@@ -91,7 +103,7 @@ service cloud.firestore {
     //    مع منع نقل الطبق إلى مطعم آخر أو تغيير restaurantId.
     match /dishes/{dishId} {
       allow read: if true;
-      allow create: if (isAdmin() || isRestaurantOwner(request.resource.data.restaurantId))
+      allow create: if (isAdmin() || canManageRestaurant(request.resource.data.restaurantId))
         && request.resource.data.name is string
         && request.resource.data.price is number
         && request.resource.data.price >= 0
@@ -99,14 +111,14 @@ service cloud.firestore {
         && request.resource.data.get('addons', []) is list
         && request.resource.data.get('addons', []).size() <= 20;
       allow update: if isAdmin()
-        || (isRestaurantOwner(resource.data.restaurantId)
+        || (canManageRestaurant(resource.data.restaurantId)
             && request.resource.data.restaurantId == resource.data.restaurantId
             && request.resource.data.name is string
             && request.resource.data.price is number
             && request.resource.data.price >= 0
             && request.resource.data.get('addons', []) is list
             && request.resource.data.get('addons', []).size() <= 20);
-      allow delete: if isAdmin() || isRestaurantOwner(resource.data.restaurantId);
+      allow delete: if isAdmin() || canManageRestaurant(resource.data.restaurantId);
     }
     // ✅ أكواد الخصم: قراءة للأدمن فقط — التحقق من صلاحية كود يتم عبر
     //    checkPromo Callable (كانت read متاحة للجميع فتُحصر كل الأكوام النشطة)
@@ -147,7 +159,7 @@ service cloud.firestore {
                   && (resource.data.userId == request.auth.uid
                       || isAdmin()
                       || (isCourier() && resource.data.courierId == request.auth.uid)
-                      || (isRestaurantOwner(resource.data.restaurantId)));
+                      || canManageRestaurant(resource.data.restaurantId));
 
       // ✅不允许客户端直接创建 الطلبات - 必须通过 Cloud Function
       allow create: if false;

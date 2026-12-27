@@ -412,9 +412,24 @@ export const updateDriver = async (
 export const setUserRole = async (
   uid: string,
   role: UserProfile["role"],
+  restaurantId?: string | null,
 ) => {
   const ref = doc(db, "users", uid);
-  await updateDoc(ref, { role, updatedAt: serverTimestamp() });
+  await updateDoc(ref, {
+    role,
+    ...(role === "staff" ? { restaurantId: restaurantId || null } : {}),
+    updatedAt: serverTimestamp(),
+  });
+};
+
+export const setUserRestaurant = async (
+  uid: string,
+  restaurantId: string | null,
+) => {
+  await updateDoc(doc(db, "users", uid), {
+    restaurantId: restaurantId || null,
+    updatedAt: serverTimestamp(),
+  });
 };
 
 // ✅ إنشاء/تحديث بروفايل سائق بمعرّف مطابق تماماً لـ uid حساب المستخدم

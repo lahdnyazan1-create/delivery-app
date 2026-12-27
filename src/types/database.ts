@@ -19,6 +19,8 @@ export interface UserProfile {
   age?: number;
   gender?: UserGender;
   role: UserRole;
+  /** للموظف (staff): المطعم المسند إليه — يُدار من الإدارة فقط. */
+  restaurantId?: string | null;
   address?: string;
   locationLabel?: string;
   lat?: number;
