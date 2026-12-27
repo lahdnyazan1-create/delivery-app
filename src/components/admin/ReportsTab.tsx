@@ -5,7 +5,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { BarChart3, Download, Loader2, RefreshCw } from "lucide-react";
 import { useToastStore } from "@/store/useToastStore";
-import { fetchDailyReports, generateReport, type DailyReport } from "@/lib/reports";
+import {
+  fetchDailyReports,
+  generateReport,
+  rebuildReportRange,
+  type DailyReport,
+} from "@/lib/reports";
 import { formatPrice } from "@/constants/currency";
 import { downloadCsv, stampForFilename } from "@/lib/csv";
 
@@ -29,6 +34,10 @@ export function ReportsTab() {
   const [reports, setReports] = useState<DailyReport[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [rangeFrom, setRangeFrom] = useState("");
+  const [rangeTo, setRangeTo] = useState("");
+  const [rangeBusy, setRangeBusy] = useState(false);
+  const [rangeLog, setRangeLog] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -67,10 +76,30 @@ export function ReportsTab() {
     [last30],
   );
 
-  const exportCsv = () => {
+  const exportCsv = async () => {
     if (reports.length === 0) {
       useToastStore.getState().error("لا توجد تقارير للتصدير");
       return;
+    }
+    // ✅ لا يُصدَّر تقرير غير مكتمل كأنه نهائي: إما استبعاده أو إعادة بنائه
+    const partial = reports.filter((r) => r.complete === false || r.final === false);
+    let exportable = reports;
+    if (partial.length > 0) {
+      const ok = await useToastStore.getState().confirm({
+        title: "توجد تقارير غير مكتملة",
+        message: `${partial.length} تقريراً لم يُقرأ كاملاً (${partial
+          .slice(0, 5)
+          .map((r) => r.dateKey)
+          .join("، ")}${partial.length > 5 ? "…" : ""}). لن تُصدَّر هذه الأيام. أعد بناءها من الأزرار أعلاه لتظهر نهائية.`,
+        confirmText: "تصدير المكتملة فقط",
+        danger: true,
+      });
+      if (!ok) return;
+      exportable = reports.filter((r) => r.complete !== false && r.final !== false);
+      if (exportable.length === 0) {
+        useToastStore.getState().error("لا يوجد تقرير مكتمل للتصدير — أعد البناء أولاً");
+        return;
+      }
     }
     const rows: (string | number)[][] = [
       [
@@ -78,7 +107,7 @@ export function ReportsTab() {
         "صافي الطعام", "توصيل", "خصومات", "عمولة المنصة", "صافي المطاعم",
         "أرباح المناديب", "كاش محصّل", "كاش مستحق للإدارة", "نقص كاش", "مكتمل",
       ],
-      ...reports.map((r) => [
+      ...exportable.map((r) => [
         r.dateKey,
         r.ordersCount,
         r.deliveredCount,
@@ -98,19 +127,84 @@ export function ReportsTab() {
         r.complete === false ? "لا" : "نعم",
       ]),
     ];
-    downloadCsv(`daghri-daily-reports-${stampForFilename()}.csv`, rows);
+    downloadCsv(
+      `daghri-daily-reports-${exportable.length === reports.length ? "final" : "final-only"}-${stampForFilename()}.csv`,
+      rows,
+    );
   };
 
   const generate = async () => {
     setBusy(true);
     try {
-      const report = await generateReport();
-      useToastStore.getState().success(`تم توليد تقرير ${report.dateKey}`);
+      // التقرير الأصلي غالباً نهائي: نطلب تأكيداً صريحاً قبل الكتابة فوقه
+      const ok = await useToastStore.getState().confirm({
+        title: "إعادة بناء تقرير الأمس؟",
+        message:
+          "سيُعاد احتساب تقرير الأمس من الطلبات المسلَّمة فعلياً (حسب deliveredAt بتوقيت فلسطين). الأرقام القديمة تُستبدل، ولا تُحذف أي طلبات أو حركات مالية.",
+        confirmText: "إعادة البناء",
+      });
+      if (!ok) return;
+      const res = await generateReport(undefined, { force: true });
+      useToastStore.getState().success(
+        res.report.final === false
+          ? `تم بناء ${res.report.dateKey} — لكنه غير مكتمل (تجاوز حدود المعالجة)`
+          : `تم إعادة بناء تقرير ${res.report.dateKey} (نهائي)`,
+      );
       await load();
     } catch (e: any) {
       useToastStore.getState().error(e?.message || "تعذّر توليد التقرير");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const rebuildRange = async () => {
+    if (!rangeFrom || !rangeTo) {
+      useToastStore.getState().error("حدد تاريخ البداية والنهاية");
+      return;
+    }
+    if (rangeFrom > rangeTo) {
+      useToastStore.getState().error("تاريخ البداية بعد النهاية");
+      return;
+    }
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    if (rangeTo > todayKey) {
+      useToastStore.getState().error("لا يمكن بناء تقارير مستقبلية");
+      return;
+    }
+    const ok = await useToastStore.getState().confirm({
+      title: "إعادة بناء تقارير النطاق؟",
+      message: `سيُعاد حساب كل يوم من ${rangeFrom} إلى ${rangeTo} (بحد أقصى 31 يوماً في المرة). التقارير النهائية تُبنى من جديد لكن لا تُحذف أي بيانات تاريخية.`,
+      confirmText: "بدء إعادة البناء",
+    });
+    if (!ok) return;
+    setRangeBusy(true);
+    setRangeLog(null);
+    let cursor: string | null = rangeFrom;
+    let rebuilt = 0;
+    let partial = 0;
+    let failed = 0;
+    let skipped = 0;
+    try {
+      for (let guard = 0; cursor && guard < 12; guard += 1) {
+        const res = await rebuildReportRange({ from: cursor, to: rangeTo, force: true });
+        rebuilt += res.rebuilt;
+        partial += res.partial;
+        failed += res.failed;
+        skipped += res.skipped;
+        setRangeLog(
+          `أُعيد بناء ${rebuilt} يوم · جزئية ${partial} · فشل ${failed} · متخطّى ${skipped}`,
+        );
+        cursor = res.stoppedEarly ? res.nextDate : null;
+      }
+      useToastStore.getState().success(
+        `اكتملت إعادة البناء: ${rebuilt} يوماً${partial ? `، منها ${partial} غير مكتمل` : ""}${failed ? `، ${failed} فشل` : ""}`,
+      );
+      await load();
+    } catch (e: any) {
+      useToastStore.getState().error(e?.message || "فشلت إعادة بناء النطاق");
+    } finally {
+      setRangeBusy(false);
     }
   };
 
@@ -145,6 +239,51 @@ export function ReportsTab() {
           توليد تقرير الأمس
         </button>
         </div>
+      </div>
+
+      <div className="glass flex flex-wrap items-end gap-2 rounded-2xl p-3">
+        <div>
+          <label className="block text-[10px] font-bold text-foreground-muted" htmlFor="range-from">
+            من تاريخ
+          </label>
+          <input
+            id="range-from"
+            type="date"
+            value={rangeFrom}
+            max={rangeTo || undefined}
+            onChange={(e) => setRangeFrom(e.target.value)}
+            className="mt-1 rounded-lg border border-glass-border bg-background px-2 py-1.5 text-xs"
+          />
+        </div>
+        <div>
+          <label className="block text-[10px] font-bold text-foreground-muted" htmlFor="range-to">
+            إلى تاريخ
+          </label>
+          <input
+            id="range-to"
+            type="date"
+            value={rangeTo}
+            min={rangeFrom || undefined}
+            onChange={(e) => setRangeTo(e.target.value)}
+            className="mt-1 rounded-lg border border-glass-border bg-background px-2 py-1.5 text-xs"
+          />
+        </div>
+        <button
+          type="button"
+          onClick={() => void rebuildRange()}
+          disabled={rangeBusy}
+          className="flex items-center gap-1 rounded-lg border border-glass-border bg-secondary px-3 py-2 text-xs font-bold disabled:opacity-50"
+        >
+          {rangeBusy ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+          إعادة بناء النطاق
+        </button>
+        {rangeLog && (
+          <span className="text-[10px] font-bold text-foreground-muted">{rangeLog}</span>
+        )}
+        <p className="basis-full text-[10px] leading-5 text-foreground-muted">
+          إعادة البناء تحترم قفل كل يوم (لا بناء متزامن لنفس التاريخ)، وتتوقف عند مهلة
+          التنفيذ وتستأنف من اليوم التالي بدل إسقاط أي يوم.
+        </p>
       </div>
 
       {loading ? (
@@ -224,8 +363,13 @@ export function ReportsTab() {
                   <tr key={r.dateKey} className="border-b border-glass-border/50 last:border-0">
                     <td className="p-3 font-bold">
                       {dayLabel(r.dateKey)}
-                      {r.complete === false && (
-                        <span className="ms-1 text-amber-500" title="أكثر من 1000 طلب — التقرير غير مكتمل">⚠️</span>
+                      {(r.complete === false || r.final === false) && (
+                        <span
+                          className="ms-1 rounded bg-amber-500/20 px-1 text-[9px] font-bold text-amber-500"
+                          title="تجاوز حدود المعالجة — التقرير غير مكتمل ولا يُصدَّر كنهائي"
+                        >
+                          غير مكتمل
+                        </span>
                       )}
                     </td>
                     <td className="p-3">{r.ordersCount}</td>

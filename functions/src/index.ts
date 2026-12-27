@@ -305,6 +305,14 @@ export const placeOrder = onCall<PlaceOrderInput>(
         throw new HttpsError("permission-denied", "فقط الزبائن يمكنهم تقديم الطلبات");
       }
 
+      // ✅ حساب قيد الحذف لا يُنشئ طلبات جديدة — وإلا ظهرت بيانات بعد تنظيفها
+      if (userData.deletionStatus === "in_progress") {
+        throw new HttpsError(
+          "failed-precondition",
+          "حسابك قيد الحذف — أكمل الحذف من صفحة الحساب أو تواصل مع الدعم",
+        );
+      }
+
       // ✅ تحديد الشوفير المفضل:
       //    1) الشوفير المرتبط بالزبون عبر كود الدعوة عند التسجيل (referredByCourierId)
       //       — كل طلبات هذا الزبون تُوجَّه له تلقائيا
@@ -2143,151 +2151,465 @@ export const getRestaurantRatings = onCall<{ restaurantId: string }>(
 //    رغم أن سياسة الخصوصية تذكر إمكانية طلبه. يحذف مستند المستخدم وحساب
 //    Auth ويُجهّل بياناته الشخصية في الطلبات السابقة.
 // ============================================================================
+// ============================================================================
+// ✅ حذف الحساب — آلة مراحل قابلة للاستكمال
+//    القاعدة الذهبية: لا يُحذف حساب Auth قبل إنهاء معالجة البيانات، ولا تبقى
+//    بيانات شخصية في الطلبات/العناوين/الإشعارات/التقييمات/الدعم.
+//    كل مرحلة تُحفظ حالتها ومؤشرها في accountDeletions/{uidHash} (بلا بيانات
+//    شخصية)، فأي فشل جزئي يُستأنف من نفس النقطة دون تكرار أو فقد.
+// ============================================================================
+
+type AccountDeletionPhase =
+  | "validate"
+  | "orders"
+  | "support"
+  | "addresses"
+  | "notifications"
+  | "ratings"
+  | "profile"
+  | "auth"
+  | "done";
+
+const ACCOUNT_DELETION_PHASES: AccountDeletionPhase[] = [
+  "validate",
+  "orders",
+  "support",
+  "addresses",
+  "notifications",
+  "ratings",
+  "profile",
+  "auth",
+  "done",
+];
+const DELETION_BATCH = 200;
+const DELETION_TIME_BUDGET_MS = 360_000;
+const ACTIVE_ORDER_STATUSES = [
+  "Scheduled",
+  "Pending",
+  "Accepted",
+  "Preparing",
+  "Ready",
+  "Assigned",
+  "PickedUp",
+  "OnTheWay",
+];
+
+interface AccountDeletionState {
+  uidHash: string;
+  action: "delete_account";
+  status: "in_progress" | "completed" | "failed" | "blocked";
+  phase: AccountDeletionPhase;
+  cursors: Record<string, string | null>;
+  counts: {
+    orders: number;
+    supportTickets: number;
+    addresses: number;
+    notifications: number;
+    ratings: number;
+  };
+  requestedBy: "self" | "admin";
+  role: string | null;
+  startedAt: Timestamp;
+  updatedAt: Timestamp;
+  completedAt: Timestamp | null;
+  lastError: string | null;
+  attempts: number;
+}
+
+const uidHashOf = (uid: string) =>
+  crypto.createHash("sha256").update(uid).digest("hex").slice(0, 32);
+
+const ANONYMIZED_ORDER_FIELDS = {
+  customerName: "حساب محذوف",
+  customerPhone: "",
+  customerLat: null as number | null,
+  customerLng: null as number | null,
+  deliveryAddress: "",
+  deliveryAddressDetails: "",
+  orderNotes: "",
+  deletedUser: true,
+};
+
+async function hasActiveOrders(uid: string): Promise<boolean> {
+  const snap = await db
+    .collection("orders")
+    .where("userId", "==", uid)
+    .where("status", "in", ACTIVE_ORDER_STATUSES)
+    .limit(1)
+    .get();
+  return !snap.empty;
+}
+
+/** حذف مستندات مجموعة فرعية/مرتبطة على صفحات — بلا حد صلب. */
+async function deletePagedDocs(
+  queryBuilder: () => any,
+  onDeleted: (count: number) => void,
+): Promise<number> {
+  let deleted = 0;
+  for (;;) {
+    const snap = await queryBuilder().limit(DELETION_BATCH).get();
+    if (snap.empty) break;
+    const batch = db.batch();
+    snap.docs.forEach((d: any) => batch.delete(d.ref));
+    await batch.commit();
+    deleted += snap.size;
+    if (snap.size < DELETION_BATCH) break;
+  }
+  onDeleted(deleted);
+  return deleted;
+}
+
+async function runAccountDeletion(params: {
+  uid: string;
+  requestedBy: "self" | "admin";
+}): Promise<{
+  ok: true;
+  status: AccountDeletionState["status"];
+  phase: AccountDeletionPhase;
+  counts: AccountDeletionState["counts"];
+  remainingPhases: AccountDeletionPhase[];
+  message?: string;
+}> {
+  const { uid, requestedBy } = params;
+  const uidHash = uidHashOf(uid);
+  const auditRef = db.doc(`accountDeletions/${uidHash}`);
+  const userRef = db.doc(`users/${uid}`);
+
+  const [auditSnap, userSnap] = await Promise.all([auditRef.get(), userRef.get()]);
+  const existing = auditSnap.exists ? (auditSnap.data() as AccountDeletionState) : null;
+  if (existing?.status === "completed") {
+    return {
+      ok: true,
+      status: "completed",
+      phase: "done",
+      counts: existing.counts,
+      remainingPhases: [],
+      message: "الحساب محذوف مسبقاً",
+    };
+  }
+
+  const userData = userSnap.data() || null;
+  const role = (userData?.role as string) ?? existing?.role ?? null;
+  const zeroCounts = {
+    orders: 0,
+    supportTickets: 0,
+    addresses: 0,
+    notifications: 0,
+    ratings: 0,
+  };
+
+  if (!userSnap.exists && !existing) {
+    // لا مستند مستخدم ولا سجل حذف: لا شيء لمعالجته
+    return {
+      ok: true,
+      status: "completed",
+      phase: "done",
+      counts: zeroCounts,
+      remainingPhases: [],
+      message: "لا توجد بيانات محفوظة لهذا الحساب",
+    };
+  }
+
+  if (requestedBy === "self" && role && role !== "customer") {
+    throw new HttpsError(
+      "failed-precondition",
+      "حسابات المطاعم والمندوبين والإدارة لا يمكن حذفها ذاتياً — تواصل مع الدعم",
+    );
+  }
+
+  const now = Timestamp.now();
+  if (!existing) {
+    await auditRef.set({
+      uidHash,
+      action: "delete_account",
+      status: "in_progress",
+      phase: "validate" as AccountDeletionPhase,
+      cursors: {},
+      counts: zeroCounts,
+      requestedBy,
+      role,
+      startedAt: now,
+      updatedAt: now,
+      completedAt: null,
+      lastError: null,
+      attempts: 1,
+    });
+  } else {
+    await auditRef.set(
+      {
+        status: "in_progress",
+        requestedBy,
+        role,
+        attempts: (existing.attempts || 1) + 1,
+        lastError: null,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+  }
+
+  const state: AccountDeletionState = {
+    ...(existing || {
+      uidHash,
+      action: "delete_account" as const,
+      phase: "validate" as AccountDeletionPhase,
+      cursors: {},
+      counts: zeroCounts,
+      startedAt: now,
+      attempts: 1,
+    }),
+    status: "in_progress",
+    requestedBy,
+    role,
+    lastError: null,
+    updatedAt: now,
+    completedAt: null,
+  };
+
+  const counts = { ...zeroCounts, ...(existing?.counts || {}) };
+  const cursors: Record<string, string | null> = { ...(existing?.cursors || {}) };
+  const deadline = Date.now() + DELETION_TIME_BUDGET_MS;
+  let phaseIndex = Math.max(0, ACCOUNT_DELETION_PHASES.indexOf(state.phase || "validate"));
+
+  const persist = async (patch: Record<string, unknown>) => {
+    await auditRef.set(
+      { ...patch, counts, cursors, updatedAt: Timestamp.now() },
+      { merge: true },
+    );
+  };
+
+  try {
+    while (phaseIndex < ACCOUNT_DELETION_PHASES.length) {
+      const phase = ACCOUNT_DELETION_PHASES[phaseIndex];
+      if (phase === "done") break;
+      if (Date.now() > deadline) {
+        await persist({ phase, status: "in_progress" });
+        return {
+          ok: true,
+          status: "in_progress",
+          phase,
+          counts,
+          remainingPhases: ACCOUNT_DELETION_PHASES.slice(phaseIndex),
+          message: "انتهت مهلة التنفيذ — أعد الاستدعاء للاستكمال من نفس المرحلة",
+        };
+      }
+
+      if (phase === "validate") {
+        if (await hasActiveOrders(uid)) {
+          await persist({ phase, status: "blocked", lastError: "active_order" });
+          throw new HttpsError(
+            "failed-precondition",
+            "لديك طلب جارٍ — انتظر اكتماله أو ألغِه قبل حذف الحساب",
+          );
+        }
+        if (userSnap.exists) {
+          await userRef.set(
+            {
+              deletionStatus: "in_progress",
+              deletionStartedAt: Timestamp.now(),
+            },
+            { merge: true },
+          );
+        }
+        phaseIndex += 1;
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "orders") {
+        let q = db.collection("orders").where("userId", "==", uid);
+        if (cursors.orders) q = q.startAfter(db.doc(`orders/${cursors.orders}`));
+        const snap = await q.limit(DELETION_BATCH).get();
+        if (snap.empty) {
+          phaseIndex += 1;
+          await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+          continue;
+        }
+        const batch = db.batch();
+        snap.docs.forEach((d: any) => batch.update(d.ref, ANONYMIZED_ORDER_FIELDS));
+        await batch.commit();
+        counts.orders += snap.size;
+        cursors.orders = snap.docs[snap.size - 1].id;
+        const finished = snap.size < DELETION_BATCH;
+        if (finished) {
+          cursors.orders = null;
+          phaseIndex += 1;
+        }
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "support") {
+        let q = db.collection("supportTickets").where("userId", "==", uid);
+        if (cursors.support) q = q.startAfter(db.doc(`supportTickets/${cursors.support}`));
+        const snap = await q.limit(DELETION_BATCH).get();
+        if (snap.empty) {
+          phaseIndex += 1;
+          await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+          continue;
+        }
+        const batch = db.batch();
+        snap.docs.forEach((d: any) => {
+          const data = d.data() || {};
+          const patch: Record<string, any> = {
+            userId: "deleted",
+            anonymized: true,
+            anonymizedAt: Timestamp.now(),
+          };
+          // حذف أي حقول شخصية معروفة إن وُجدت (الحذف لا يضر إن كانت غائبة)
+          ["userName", "customerName", "userPhone", "customerPhone", "phone", "contactPhone"].forEach(
+            (field) => {
+              if (Object.prototype.hasOwnProperty.call(data, field)) {
+                patch[field] = FieldValue.delete();
+              }
+            },
+          );
+          batch.update(d.ref, patch);
+        });
+        await batch.commit();
+        counts.supportTickets += snap.size;
+        cursors.support = snap.docs[snap.size - 1].id;
+        if (snap.size < DELETION_BATCH) {
+          cursors.support = null;
+          phaseIndex += 1;
+        }
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "addresses") {
+        await deletePagedDocs(
+          () => db.collection(`users/${uid}/addresses`),
+          (n) => {
+            counts.addresses += n;
+          },
+        );
+        phaseIndex += 1;
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "notifications") {
+        await deletePagedDocs(
+          () => db.collection("notifications").where("userId", "==", uid),
+          (n) => {
+            counts.notifications += n;
+          },
+        );
+        phaseIndex += 1;
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "ratings") {
+        // إخفاء الهوية فقط — المتوسط المحفوظ على المطعم لا يتغيّر
+        let q = db.collection("ratings").where("userId", "==", uid);
+        if (cursors.ratings) q = q.startAfter(db.doc(`ratings/${cursors.ratings}`));
+        const snap = await q.limit(DELETION_BATCH).get();
+        if (!snap.empty) {
+          const batch = db.batch();
+          snap.docs.forEach((d: any) =>
+            batch.update(d.ref, { userId: "deleted", deletedUser: true }),
+          );
+          await batch.commit();
+          counts.ratings += snap.size;
+          cursors.ratings = snap.docs[snap.size - 1].id;
+        }
+        if (snap.empty || snap.size < DELETION_BATCH) {
+          cursors.ratings = null;
+          phaseIndex += 1;
+        }
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "profile") {
+        // آخر خطوة قبل Auth: حذف الملف الشخصي (يفشل بصوت عالٍ بدل تجاهل)
+        if (userSnap.exists) await userRef.delete();
+        phaseIndex += 1;
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      if (phase === "auth") {
+        await getAuth()
+          .deleteUser(uid)
+          .catch((e: any) => {
+            if (e?.code !== "auth/user-not-found") throw e;
+          });
+        phaseIndex += 1;
+        await persist({ phase: "done" });
+        continue;
+      }
+
+      phaseIndex += 1;
+    }
+
+    await persist({
+      phase: "done",
+      status: "completed",
+      completedAt: Timestamp.now(),
+      lastError: null,
+    });
+    return {
+      ok: true,
+      status: "completed",
+      phase: "done",
+      counts,
+      remainingPhases: [],
+      message: "اكتمل حذف الحساب وتنظيف بياناته",
+    };
+  } catch (e: any) {
+    const message = String(e?.message || e).slice(0, 300);
+    await persist({
+      status: e?.code === "failed-precondition" ? "blocked" : "failed",
+      lastError: message,
+    }).catch(() => undefined);
+    throw e;
+  }
+}
+
 export const deleteMyAccount = onCall(
   { ...appCheckOpts, region: "europe-west1", memory: "512MiB", timeoutSeconds: 540 },
   async (request) => {
     const uid = request.auth?.uid;
     if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
-
-    const uidHash = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 32);
-    const auditRef = db.doc(`accountDeletions/${uidHash}`);
-    const userRef = db.doc(`users/${uid}`);
-    const userSnap = await userRef.get();
-    const role = userSnap.exists ? userSnap.data()?.role : "customer";
-
-    if (role !== "customer") {
-      throw new HttpsError(
-        "failed-precondition",
-        "حسابات المطاعم والمندوبين والإدارة لا يمكن حذفها ذاتياً — تواصل مع الدعم",
-      );
-    }
-
-    // ✅ كل طلبات المستخدم بالصفحات — لا حد 500 صلب. الطلبات النشطة تمنع
-    //    الحذف حتى لا يبقى طلب بلا صاحبه.
-    const orders = await readPagedQuery(
-      db.collection("orders").where("userId", "==", uid).orderBy("__name__"),
-      50_000,
-      300,
-    );
-    if (!orders.complete) {
-      throw new HttpsError(
-        "resource-exhausted",
-        "عدد طلبات الحساب كبير جداً — تواصل مع الدعم لإتمام الحذف يدوياً",
-      );
-    }
-    const active = orders.docs.some(
-      (d: any) => !["Delivered", "Cancelled"].includes(d.data().status),
-    );
-    if (active) {
-      throw new HttpsError(
-        "failed-precondition",
-        "لديك طلب جارٍ — انتظر اكتماله أو ألغِه قبل حذف الحساب",
-      );
-    }
-
-    // سجل تدقيق بلا أي بيانات شخصية: بصمة UID فقط + أعداد العملية.
-    await auditRef.set(
-      {
-        uidHash,
-        action: "delete_my_account",
-        status: "started",
-        role,
-        startedAt: Timestamp.now(),
-      },
-      { merge: true },
-    );
-
-    const anonymized = {
-      customerName: "حساب محذوف",
-      customerPhone: "",
-      customerLat: null,
-      customerLng: null,
-      deliveryAddress: "",
-      deliveryAddressDetails: "",
-      orderNotes: "",
-      deletedUser: true,
-    };
-    let anonymizedOrders = 0;
-    for (let i = 0; i < orders.docs.length; i += 400) {
-      const batch = db.batch();
-      orders.docs.slice(i, i + 400).forEach((d: any) => {
-        batch.update(d.ref, anonymized);
-        anonymizedOrders++;
-      });
-      await batch.commit();
-    }
-
-    // ✅ حذف كل صفحات دفتر العناوين
-    let deletedAddresses = 0;
-    for (;;) {
-      const snap = await db.collection(`users/${uid}/addresses`).limit(400).get();
-      if (snap.empty) break;
-      const batch = db.batch();
-      snap.docs.forEach((d) => {
-        batch.delete(d.ref);
-        deletedAddresses++;
-      });
-      await batch.commit();
-      if (snap.size < 400) break;
-    }
-
-    // ✅ حذف كل الإشعارات المرتبطة بالحساب
-    let deletedNotifications = 0;
-    for (;;) {
-      const snap = await db
-        .collection("notifications")
-        .where("userId", "==", uid)
-        .limit(400)
-        .get();
-      if (snap.empty) break;
-      const batch = db.batch();
-      snap.docs.forEach((d) => {
-        batch.delete(d.ref);
-        deletedNotifications++;
-      });
-      await batch.commit();
-      if (snap.size < 400) break;
-    }
-
-    // ✅ إخفاء هوية التقييمات مع الحفاظ على متوسط تقييم المطعم
-    let anonymizedRatings = 0;
-    for (;;) {
-      const snap = await db
-        .collection("ratings")
-        .where("userId", "==", uid)
-        .limit(400)
-        .get();
-      if (snap.empty) break;
-      const batch = db.batch();
-      snap.docs.forEach((d) => {
-        batch.update(d.ref, { userId: "deleted", deletedUser: true });
-        anonymizedRatings++;
-      });
-      await batch.commit();
-      if (snap.size < 400) break;
-    }
-
-    // ✅ لا نبتلع فشل حذف مستند المستخدم — وإلا حُذف حساب Auth وبقيت البيانات.
-    await userRef.delete();
-    await getAuth().deleteUser(uid).catch((e: any) => {
-      if (e?.code !== "auth/user-not-found") throw e;
-    });
-
-    await auditRef.set(
-      {
-        status: "completed",
-        completedAt: Timestamp.now(),
-        anonymizedOrders,
-        deletedAddresses,
-        deletedNotifications,
-        anonymizedRatings,
-      },
-      { merge: true },
-    );
-
-    return { ok: true };
+    assertRateLimit(uid, "deleteMyAccount", 6, 10 * 60_000);
+    return runAccountDeletion({ uid, requestedBy: "self" });
   },
 );
+
+/**
+ * ✅ استكمال يدوي آمن لحالات الحذف العالقة (فشل شبكة/مهلة/بيانات شاذة).
+ *    الإدارة فقط، ولا يحذف حساباً لم يُطلب حذفه: يجب أن يوجد سجل حذف سابق
+ *    بنفس بصمة UID، وهذا يمنع استخدام الدالة كأداة حذف عشوائية.
+ */
+export const resumeAccountDeletion = onCall<{ uid?: string }>(
+  { ...appCheckOpts, region: "europe-west1", memory: "512MiB", timeoutSeconds: 540 },
+  async (request) => {
+    const adminUid = request.auth?.uid;
+    if (!adminUid) throw new HttpsError("unauthenticated", "غير مصرح");
+    const adminSnap = await db.doc(`users/${adminUid}`).get();
+    if (!isFullAdminRole(adminSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "الإدارة فقط يمكنها استكمال حذف الحسابات");
+    }
+    const targetUid = typeof request.data?.uid === "string" ? request.data.uid.trim() : "";
+    if (!targetUid || targetUid.length > 128 || !/^[A-Za-z0-9_-]+$/.test(targetUid)) {
+      throw new HttpsError("invalid-argument", "معرّف المستخدم غير صالح");
+    }
+    assertRateLimit(adminUid, "resumeAccountDeletion", 10, 60_000);
+
+    const auditSnap = await db.doc(`accountDeletions/${uidHashOf(targetUid)}`).get();
+    if (!auditSnap.exists) {
+      throw new HttpsError(
+        "failed-precondition",
+        "لا يوجد سجل حذف لهذا المستخدم — لا يمكن حذف حساب لم يطلبه صاحبه من هنا",
+      );
+    }
+    return runAccountDeletion({ uid: targetUid, requestedBy: "admin" });
+  },
+);
+
 
 // ============================================================================
 // ✅ تقارير يومية محفوظة — تُبنى مرة واحدة يومياً بدل حسابها من آخر 500 طلب.
@@ -2357,6 +2679,45 @@ async function readPagedQuery(
     last = snap.docs[snap.size - 1];
   }
   return { docs: docs.slice(0, maxDocs), complete: false };
+}
+
+const REPORT_LOCK_MS = 3 * 60_000;
+
+/**
+ * ✅ قفل لكل تاريخ تقرير: يمنع بناء نفس اليوم مرتين في نفس الوقت (توليد يدوي
+ *    + إعادة بناء تلقائية) فتتضارب الكتابات أو تتضاعف قراءات Firestore.
+ */
+async function withReportLock<T>(
+  dateKey: string,
+  owner: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const ref = db.doc(`reportLocks/${dateKey}`);
+  await db.runTransaction(async (t) => {
+    const snap = await t.get(ref);
+    const lockedAt = snap.data()?.lockedAt?.toMillis?.() ?? 0;
+    if (snap.exists && lockedAt && Date.now() - lockedAt < REPORT_LOCK_MS) {
+      throw new HttpsError(
+        "resource-exhausted",
+        `تقرير ${dateKey} قيد البناء الآن — أعد المحاولة بعد دقيقة`,
+      );
+    }
+    t.set(
+      ref,
+      {
+        dateKey,
+        lockedBy: owner,
+        lockedAt: Timestamp.now(),
+        expireAt: Timestamp.fromMillis(Date.now() + REPORT_LOCK_MS),
+      },
+      { merge: true },
+    );
+  });
+  try {
+    return await fn();
+  } finally {
+    await ref.delete().catch((e) => console.warn(`[reports] فشل تحرير قفل ${dateKey}:`, e));
+  }
 }
 
 async function buildDailyReport(dateKey: string) {
@@ -2481,6 +2842,13 @@ async function buildDailyReport(dateKey: string) {
       .slice(0, 10),
     complete: created.complete && delivered.complete,
     truncated: !(created.complete && delivered.complete),
+    // ✅ لا يُعرض التقرير الناقص كنهائي: الواجهة والتصدير يعتمدان على final
+    final: created.complete && delivered.complete,
+    status: created.complete && delivered.complete ? "final" : "partial",
+    // أساس الأرقام موثّق داخل التقرير نفسه (تشغيلي بالإنشاء، مالي بالتسليم)
+    operationalBasis: "createdAt",
+    financialBasis: "deliveredAt",
+    timeZone: REPORTS_TZ,
     generatedAt: Timestamp.now(),
   };
   // set كامل (لا merge) حتى لا تبقى حقول قديمة من إعادة بناء سابقة.
@@ -2498,12 +2866,24 @@ export const dailyReport = onSchedule(
   },
   async () => {
     const yesterday = previousDateKey(localDateKey());
-    const report = await buildDailyReport(yesterday);
-    console.log(`dailyReport ${yesterday}: ${report.ordersCount} طلب، مبيعات ${report.grossSales}`);
+    try {
+      const report = await withReportLock(yesterday, "scheduler", () => buildDailyReport(yesterday));
+      if (!report.final) {
+        console.warn(
+          `dailyReport ${yesterday}: تقرير غير مكتمل (${report.ordersCount} طلب) — يحتاج إعادة بناء`,
+        );
+      } else {
+        console.log(
+          `dailyReport ${yesterday}: ${report.ordersCount} طلب، مبيعات ${report.grossSales}`,
+        );
+      }
+    } catch (e) {
+      console.error(`dailyReport ${yesterday} فشل:`, e);
+    }
   },
 );
 
-export const generateDailyReport = onCall<{ date?: string }>(
+export const generateDailyReport = onCall<{ date?: string; force?: boolean }>(
   { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 120 },
   async (request) => {
     const uid = request.auth?.uid;
@@ -2512,6 +2892,7 @@ export const generateDailyReport = onCall<{ date?: string }>(
     if (!isFinanceRole(userSnap.data()?.role)) {
       throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
     }
+    assertRateLimit(uid, "generateDailyReport", 12, 60_000);
     const requested = typeof request.data?.date === "string" ? request.data.date : "";
     const dateKey = requested || previousDateKey(localDateKey());
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
@@ -2520,8 +2901,115 @@ export const generateDailyReport = onCall<{ date?: string }>(
     if (dateKey > localDateKey()) {
       throw new HttpsError("invalid-argument", "لا يمكن إنشاء تقرير لتاريخ مستقبلي");
     }
-    const report = await buildDailyReport(dateKey);
-    return { ok: true, report };
+
+    // ✅ إعادة البناء تتطلب طلباً صريحاً إذا كان التقرير نهائياً بالفعل
+    const existing = await db.doc(`reports/${dateKey}`).get();
+    if (existing.exists && existing.data()?.final === true && request.data?.force !== true) {
+      return {
+        ok: true,
+        rebuilt: false,
+        existingFinal: true,
+        report: { dateKey, ...existing.data() },
+        message: "التقرير النهائي موجود — إعادة البناء تحتاج force=true",
+      };
+    }
+
+    const report = await withReportLock(dateKey, uid, () => buildDailyReport(dateKey));
+    const before = existing.exists ? existing.data() : null;
+    if (request.data?.force === true && before) {
+      const rebuiltByHash = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 16);
+      await db.doc(`reports/${dateKey}`).set(
+        {
+          rebuiltAt: Timestamp.now(),
+          rebuiltByHash,
+          previousFinal: before.final === true,
+        },
+        { merge: true },
+      );
+    }
+    return { ok: true, rebuilt: true, report };
+  },
+);
+
+/**
+ * ✅ إعادة بناء تقارير نطاق تاريخي — تاريخ واحد في كل مرة، وبقفل مستقل، مع
+ *    إيقاف آمن عند تجاوز مهلة التنفيذ وإرجاع التاريخ التالي للاستكمال.
+ *    لا تكتب أرقاماً جزئية أبداً: كل تقرير يُبنى كاملاً أو يبقى كما هو.
+ */
+export const rebuildDailyReports = onCall<{
+  from?: string;
+  to?: string;
+  force?: boolean;
+}>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 300 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (!isFinanceRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
+    }
+    assertRateLimit(uid, "rebuildDailyReports", 6, 60_000);
+
+    const isDate = (v: unknown): v is string =>
+      typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+    const today = localDateKey();
+    const from = isDate(request.data?.from) ? request.data!.from! : previousDateKey(today);
+    const to = isDate(request.data?.to) ? request.data!.to! : from;
+    if (from > to) throw new HttpsError("invalid-argument", "النطاق معكوس: from بعد to");
+    if (to > today) throw new HttpsError("invalid-argument", "لا يمكن بناء تقارير مستقبلية");
+
+    const dates: string[] = [];
+    for (let d = from; d <= to; d = localDateKey(new Date(zonedMidnightUtc(d).getTime() + 36 * 3600_000))) {
+      dates.push(d);
+      if (dates.length >= 31) break;
+    }
+
+    const deadline = Date.now() + 240_000;
+    const results: {
+      dateKey: string;
+      status: "rebuilt" | "skipped_locked" | "failed" | "not_reached";
+      final?: boolean;
+      error?: string;
+    }[] = [];
+    let nextDate: string | null = null;
+
+    for (let i = 0; i < dates.length; i += 1) {
+      const dateKey = dates[i];
+      if (Date.now() > deadline) {
+        nextDate = dateKey;
+        results.push(...dates.slice(i).map((d) => ({ dateKey: d, status: "not_reached" as const })));
+        break;
+      }
+      const existing = await db.doc(`reports/${dateKey}`).get();
+      if (existing.data()?.final === true && request.data?.force !== true) {
+        results.push({ dateKey, status: "skipped_locked", final: true });
+        continue;
+      }
+      try {
+        const report = await withReportLock(dateKey, uid, () => buildDailyReport(dateKey));
+        results.push({ dateKey, status: "rebuilt", final: report.final });
+      } catch (e: any) {
+        if (e instanceof HttpsError && e.code === "resource-exhausted") {
+          results.push({ dateKey, status: "skipped_locked" });
+        } else {
+          results.push({ dateKey, status: "failed", error: String(e?.message || e).slice(0, 200) });
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      from,
+      to,
+      rebuilt: results.filter((r) => r.status === "rebuilt").length,
+      partial: results.filter((r) => r.status === "rebuilt" && r.final === false).length,
+      failed: results.filter((r) => r.status === "failed").length,
+      skipped: results.filter((r) => r.status === "skipped_locked").length,
+      stoppedEarly: nextDate !== null,
+      nextDate,
+      results,
+    };
   },
 );
 

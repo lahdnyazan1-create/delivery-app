@@ -9,21 +9,99 @@ import { sendEmailVerification } from "firebase/auth";
 import app, { auth } from "./firebase";
 
 const functionsRegional = getFunctions(app, "europe-west1");
-const deleteMyAccountFn = httpsCallable<Record<string, never>, { ok: boolean }>(
-  functionsRegional,
-  "deleteMyAccount",
-);
+export type AccountDeletionPhase =
+  | "validate"
+  | "orders"
+  | "support"
+  | "addresses"
+  | "notifications"
+  | "ratings"
+  | "profile"
+  | "auth"
+  | "done";
 
-export async function deleteMyAccount(): Promise<{ ok: boolean; message: string }> {
+export interface AccountDeletionResult {
+  ok: boolean;
+  message: string;
+  /** completed = انتهى الحذف فعلاً، in_progress = يحتاج استكمالاً */
+  status: "completed" | "in_progress" | "failed";
+  phase?: AccountDeletionPhase;
+  remainingPhases?: AccountDeletionPhase[];
+  counts?: {
+    orders: number;
+    supportTickets: number;
+    addresses: number;
+    notifications: number;
+    ratings: number;
+  };
+}
+
+const deleteMyAccountFn = httpsCallable<
+  Record<string, never>,
+  {
+    ok: boolean;
+    status: "completed" | "in_progress";
+    phase: AccountDeletionPhase;
+    remainingPhases: AccountDeletionPhase[];
+    counts?: AccountDeletionResult["counts"];
+    message?: string;
+  }
+>(functionsRegional, "deleteMyAccount");
+
+export async function deleteMyAccount(): Promise<AccountDeletionResult> {
   try {
-    await deleteMyAccountFn({});
-    return { ok: true, message: "تم حذف الحساب" };
+    const res = await deleteMyAccountFn({});
+    const data = res.data;
+    return {
+      ok: true,
+      status: data.status === "completed" ? "completed" : "in_progress",
+      phase: data.phase,
+      remainingPhases: data.remainingPhases,
+      counts: data.counts,
+      message:
+        data.message ||
+        (data.status === "completed"
+          ? "تم حذف الحساب"
+          : "الحذف لم يكتمل بعد — أعد المحاولة لإكماله من حيث توقف"),
+    };
   } catch (error: any) {
     return {
       ok: false,
+      status: "failed",
       message:
         error?.message ||
         "تعذّر حذف الحساب — تأكد من تسجيل الدخول مجدداً وحاول مرة أخرى",
+    };
+  }
+}
+
+const resumeAccountDeletionFn = httpsCallable<
+  { uid: string },
+  {
+    ok: boolean;
+    status: "completed" | "in_progress";
+    phase: AccountDeletionPhase;
+    counts?: AccountDeletionResult["counts"];
+    message?: string;
+  }
+>(functionsRegional, "resumeAccountDeletion");
+
+/** ✅ للأدمن فقط: استكمال حذف حساب معلّق (لا يحذف حساباً بلا سجل طلب حذف). */
+export async function resumeAccountDeletion(uid: string): Promise<AccountDeletionResult> {
+  try {
+    const res = await resumeAccountDeletionFn({ uid });
+    return {
+      ok: true,
+      status: res.data.status,
+      phase: res.data.phase,
+      counts: res.data.counts,
+      message: res.data.message || "تم تنفيذ مرحلة الحذف",
+    };
+  } catch (error: any) {
+    return {
+      ok: false,
+      status: "failed",
+      message: error?.message || "تعذّر استكمال الحذف",
     };
   }
 }

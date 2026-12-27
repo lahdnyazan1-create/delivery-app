@@ -13,6 +13,7 @@ import {
   fetchDriverWallets,
 } from "@/lib/firestore";
 import { settleDriverCash } from "@/lib/orders";
+import { resumeAccountDeletion } from "@/lib/account";
 import { formatPrice } from "@/constants/currency";
 import { inputClass, labelClass } from "./shared";
 
@@ -42,7 +43,37 @@ export function AccessTab() {
   // ✅ مبلغ الاستلام الفعلي لكل مندوب — لا نصفر المحفظة دون إدخاله
   const [settleAmounts, setSettleAmounts] = useState<Record<string, string>>({});
   const [settleNotes, setSettleNotes] = useState<Record<string, string>>({});
+  // ✅ استكمال يدوي لحذف حساب معلّق (فشل شبكة/مهلة أثناء مراحل الحذف)
+  const [deletionUid, setDeletionUid] = useState("");
+  const [deletionBusy, setDeletionBusy] = useState(false);
+  const [deletionMsg, setDeletionMsg] = useState("");
   // ✅ معرّف تسوية ثابت لكل مندوب — يمنع خصم الكاش مرتين عند إعادة المحاولة
+
+  const handleResumeDeletion = async () => {
+    const uid = deletionUid.trim();
+    if (!uid) {
+      setDeletionMsg("أدخل معرّف المستخدم (UID)");
+      return;
+    }
+    const ok = await useToastStore.getState().confirm({
+      title: "استكمال حذف حساب؟",
+      message:
+        "تُنفَّذ المراحل المتبقية من طلب حذف سابق (تنظيف بيانات ثم حذف الحساب). لا تعمل إلا إذا كان المستخدم قد طلب الحذف بنفسه من قبل.",
+      confirmText: "استكمال الحذف",
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletionBusy(true);
+    const result = await resumeAccountDeletion(uid);
+    setDeletionBusy(false);
+    setDeletionMsg(result.message);
+    if (result.ok && result.status === "completed") {
+      useToastStore.getState().success("اكتمل حذف الحساب");
+      setDeletionUid("");
+    } else if (!result.ok) {
+      useToastStore.getState().error(result.message);
+    }
+  };
 
   const loadWallets = async () => {
     setWalletsLoading(true);
@@ -443,6 +474,35 @@ export function AccessTab() {
               })}
           </div>
         )}
+
+      {/* ✅ استكمال يدوي لحذف حساب معلّق — للحالات الاستثنائية فقط */}
+      <div className="glass mt-4 rounded-2xl p-4">
+        <h4 className="text-sm font-bold">استكمال حذف حساب معلّق</h4>
+        <p className="mt-1 text-[10px] leading-5 text-foreground-muted">
+          تُستخدم فقط عندما يطلب المستخدم حذف حسابه ثم يتوقف التنفيذ (انقطاع/مهلة).
+          الدالة ترفض أي حساب لا يوجد له سجل حذف سابق بنفس المعرّف.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={deletionUid}
+            onChange={(e) => setDeletionUid(e.target.value)}
+            placeholder="UID المستخدم"
+            className={`${inputClass} max-w-xs font-mono text-xs`}
+          />
+          <button
+            type="button"
+            onClick={handleResumeDeletion}
+            disabled={deletionBusy}
+            className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+          >
+            {deletionBusy ? "جارٍ التنفيذ…" : "استكمال الحذف"}
+          </button>
+        </div>
+        {deletionMsg && (
+          <p className="mt-2 text-[11px] font-bold text-foreground-muted">{deletionMsg}</p>
+        )}
+      </div>
       </div>
     </div>
   );

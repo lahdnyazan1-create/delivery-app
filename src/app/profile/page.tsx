@@ -75,6 +75,15 @@ export default function ProfilePage() {
       setGeoMsg(result.message);
       return;
     }
+    if (result.status !== "completed") {
+      // ✅ الحذف مراحل: البيانات الشخصية تُنظَّف أولاً ثم يُحذف الحساب.
+      //    إن انقطعت العملية نكمل من حيث توقفت بنفس الضغط مرة أخرى.
+      const remaining = (result.remainingPhases || []).filter((p) => p !== "done").length;
+      setGeoMsg(
+        `${result.message} (المتبقي ${remaining} مرحلة). اضغط «حذف الحساب» مرة أخرى للاستكمال.`,
+      );
+      return;
+    }
     await logoutUser();
     router.replace("/");
   };
