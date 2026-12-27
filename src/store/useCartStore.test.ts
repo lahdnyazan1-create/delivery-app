@@ -40,7 +40,12 @@ const zone = (id: string, fee: number): Zone => ({
 
 beforeEach(() => {
   useCartStore.getState().clearCart();
-  useCartStore.setState({ selectedZoneId: "z1", appliedPromo: null, appliedPromoPercent: null });
+  useCartStore.setState({
+    selectedZoneId: "z1",
+    appliedPromo: null,
+    appliedPromoPercent: null,
+    appliedPromoRule: null,
+  });
   useDataStore.setState({
     dishes: [dish("a", 20), dish("b", 30)],
     zones: [zone("z1", 10)],
@@ -125,6 +130,9 @@ describe("useCartStore — أكواد الخصم (عبر الخادم)", () => {
   it("الكود يُطبَّع بأحرف كبيرة قبل الإرسال", async () => {
     checkPromoCodeMock.mockResolvedValue({ ok: true, percentOff: 10 });
     await useCartStore.getState().applyPromo(" save ");
-    expect(checkPromoCodeMock).toHaveBeenCalledWith("SAVE");
+    expect(checkPromoCodeMock).toHaveBeenCalledWith(
+      "SAVE",
+      expect.objectContaining({ restaurantId: null, subtotal: 0 }),
+    );
   });
 });

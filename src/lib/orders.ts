@@ -169,17 +169,55 @@ export async function settleDriverCash(
 // ✅ التحقق من كود خصم — بديل قراءة مجموعة promoCodes من العميل
 // ----------------------------------------------------------------------------
 
-const checkPromoFn = httpsCallable<{ code: string }, { ok: boolean; code: string; percentOff: number }>(
-  functionsRegional,
-  "checkPromo",
-);
+const checkPromoFn = httpsCallable<
+  { code: string; restaurantId?: string; subtotal?: number },
+  {
+    ok: boolean;
+    code: string;
+    percentOff: number;
+    amountOff?: number;
+    discountType?: "percent" | "fixed";
+    maxDiscount?: number | null;
+    minOrder?: number;
+    discount?: number;
+  }
+>(functionsRegional, "checkPromo");
+
+export interface PromoCheckInput {
+  code: string;
+  restaurantId?: string | null;
+  subtotal?: number;
+}
+
+export interface PromoCheckResult {
+  ok: true;
+  percentOff: number;
+  amountOff?: number;
+  discountType?: "percent" | "fixed";
+  maxDiscount?: number | null;
+  minOrder?: number;
+  discount?: number;
+}
 
 export async function checkPromoCode(
   code: string,
-): Promise<{ ok: true; percentOff: number } | { ok: false; message: string }> {
+  context?: { restaurantId?: string | null; subtotal?: number },
+): Promise<PromoCheckResult | { ok: false; message: string }> {
   try {
-    const res = await checkPromoFn({ code });
-    return { ok: true, percentOff: res.data.percentOff };
+    const res = await checkPromoFn({
+      code,
+      restaurantId: context?.restaurantId || "",
+      subtotal: context?.subtotal || 0,
+    });
+    return {
+      ok: true,
+      percentOff: res.data.percentOff,
+      amountOff: res.data.amountOff,
+      discountType: res.data.discountType,
+      maxDiscount: res.data.maxDiscount ?? null,
+      minOrder: res.data.minOrder,
+      discount: res.data.discount,
+    };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "تعذّر التحقق من الكود") };
   }

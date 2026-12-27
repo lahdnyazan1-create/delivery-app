@@ -353,8 +353,16 @@ export interface PromoCode {
   code: string;
   percentOff: number;
   active: boolean;
+  discountType?: "percent" | "fixed";
+  amountOff?: number;
+  minOrder?: number;
+  maxDiscount?: number;
+  maxUses?: number;
+  firstOrderOnly?: boolean;
+  restaurantIds?: string[];
   usedBy?: string[];
-  /** اختياري — Timestamp انتهاء صلاحية الكود */
+  /** اختياري — Timestamp بداية/انتهاء صلاحية الكود */
+  startsAt?: unknown;
   expiresAt?: unknown;
 }
 

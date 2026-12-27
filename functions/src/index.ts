@@ -407,23 +407,23 @@ export const placeOrder = onCall<PlaceOrderInput>(
       let discount = 0;
       let validatedPromoCode = null;
       if (promoCode) {
-        // ✅ تطبيع الكود (كان checkPromo يطبّعه وplaceOrder لا)
         const normalizedPromo = String(promoCode).trim().toUpperCase();
         const promoRef = db.doc(`promoCodes/${normalizedPromo}`);
         const promoSnap = await t.get(promoRef);
         if (!promoSnap.exists || promoSnap.data()?.active !== true) {
           throw new HttpsError("failed-precondition", "كود الخصم غير صالح أو غير مفعّل");
         }
-        const promo = promoSnap.data()!;
-        if (promo.usedBy && Array.isArray(promo.usedBy) && promo.usedBy.includes(uid)) {
-          throw new HttpsError("failed-precondition", "لقد قمت باستخدام كود الخصم هذا مسبقاً");
-        }
-        // ✅ سقف النسبة (0-100)
-        const percent = Math.min(100, Math.max(0, Number(promo.percentOff) || 0));
-        if (promo.expiresAt && typeof promo.expiresAt.toMillis === "function" && promo.expiresAt.toMillis() < Date.now()) {
-          throw new HttpsError("failed-precondition", "انتهت صلاحية كود الخصم");
-        }
-        discount = (subtotal * percent) / 100;
+        // ✅ هل هذا أول طلب للمستخدم؟ (داخل المعاملة)
+        const priorOrderSnap = await t.get(
+          db.collection("orders").where("userId", "==", uid).limit(1),
+        );
+        const promoResult = evaluatePromo(promoSnap.data() as PromoLike, {
+          uid,
+          subtotal,
+          restaurantId,
+          isFirstOrder: priorOrderSnap.empty,
+        });
+        discount = promoResult.discount;
         validatedPromoCode = normalizedPromo;
       }
 
@@ -549,6 +549,88 @@ export const placeOrder = onCall<PlaceOrderInput>(
     return { ok: true, orderId: result.orderId, order: result.order };
   }
 );
+
+// ✅ حساب/التحقق الموحّد لكود الخصم — نفس المنطق في checkPromo وplaceOrder
+//    حتى لا تعرض الواجهة خصماً يرفضه الخادم.
+type PromoLike = {
+  percentOff?: number;
+  amountOff?: number;
+  discountType?: "percent" | "fixed";
+  minOrder?: number;
+  maxDiscount?: number;
+  maxUses?: number;
+  firstOrderOnly?: boolean;
+  restaurantIds?: string[];
+  startsAt?: any;
+  expiresAt?: any;
+  usedBy?: string[];
+};
+
+function evaluatePromo(
+  promo: PromoLike,
+  ctx: {
+    uid: string;
+    subtotal: number;
+    restaurantId: string;
+    isFirstOrder: boolean;
+  },
+) {
+  if (promo.usedBy && Array.isArray(promo.usedBy) && promo.usedBy.includes(ctx.uid)) {
+    throw new HttpsError("failed-precondition", "لقد قمت باستخدام كود الخصم هذا مسبقاً");
+  }
+  if (
+    promo.startsAt &&
+    typeof promo.startsAt.toMillis === "function" &&
+    promo.startsAt.toMillis() > Date.now()
+  ) {
+    throw new HttpsError("failed-precondition", "كود الخصم لم يبدأ بعد");
+  }
+  if (
+    promo.expiresAt &&
+    typeof promo.expiresAt.toMillis === "function" &&
+    promo.expiresAt.toMillis() < Date.now()
+  ) {
+    throw new HttpsError("failed-precondition", "انتهت صلاحية كود الخصم");
+  }
+  if (
+    Array.isArray(promo.restaurantIds) &&
+    promo.restaurantIds.length > 0 &&
+    !promo.restaurantIds.includes(ctx.restaurantId)
+  ) {
+    throw new HttpsError("failed-precondition", "كود الخصم لا ينطبق على هذا المطعم");
+  }
+  if (promo.firstOrderOnly === true && !ctx.isFirstOrder) {
+    throw new HttpsError("failed-precondition", "هذا الكود للطلب الأول فقط");
+  }
+  const maxUses = Number(promo.maxUses);
+  if (Number.isFinite(maxUses) && maxUses > 0
+      && (promo.usedBy?.length || 0) >= maxUses) {
+    throw new HttpsError("failed-precondition", "بلغ كود الخصم الحد الأقصى للاستخدام");
+  }
+  const minOrder = Math.max(0, Number(promo.minOrder) || 0);
+  const subtotal = round2(Math.max(0, ctx.subtotal));
+  if (minOrder > 0 && subtotal < minOrder) {
+    throw new HttpsError(
+      "failed-precondition",
+      `الحد الأدنى لاستخدام الكود ${minOrder} — أضف ${round2(minOrder - subtotal)}`,
+    );
+  }
+
+  let discount = 0;
+  if (promo.discountType === "fixed") {
+    discount = Math.min(subtotal, Math.max(0, Number(promo.amountOff) || 0));
+  } else {
+    const percent = Math.min(100, Math.max(0, Number(promo.percentOff) || 0));
+    discount = (subtotal * percent) / 100;
+    const cap = Number(promo.maxDiscount);
+    if (Number.isFinite(cap) && cap > 0) discount = Math.min(discount, cap);
+  }
+  discount = round2(Math.min(subtotal, Math.max(0, discount)));
+  if (discount <= 0) {
+    throw new HttpsError("failed-precondition", "هذا الكود لا يمنح خصماً على طلبك الحالي");
+  }
+  return { discount, minOrder };
+}
 
 // ✅ آلة الحالة الرسمية: 11 حالة + Scheduled.
 //    "OutForDelivery" تبقى للتوافق فقط مع طلبات قديمة، وتُعامل كـ OnTheWay.
@@ -1159,15 +1241,32 @@ export const checkPromo = onCall(
     const promo = promoSnap.data()!;
     if (promo.active !== true) throw new HttpsError("failed-precondition", "هذا الكود غير مفعّل حالياً");
 
-    if (Array.isArray(promo.usedBy) && promo.usedBy.includes(uid)) {
-      throw new HttpsError("failed-precondition", "لقد استخدمت هذا الكود مسبقاً");
-    }
+    const restaurantId = typeof request.data?.restaurantId === "string"
+      ? request.data.restaurantId
+      : "";
+    const rawSubtotal = Number(request.data?.subtotal);
+    const subtotal = Number.isFinite(rawSubtotal) && rawSubtotal >= 0 ? rawSubtotal : 0;
+    const priorOrderSnap = await db.collection("orders")
+      .where("userId", "==", uid)
+      .limit(1)
+      .get();
+    const evaluated = evaluatePromo(promo as PromoLike, {
+      uid,
+      subtotal,
+      restaurantId,
+      isFirstOrder: priorOrderSnap.empty,
+    });
 
-    if (promo.expiresAt && typeof promo.expiresAt.toMillis === "function" && promo.expiresAt.toMillis() < Date.now()) {
-      throw new HttpsError("failed-precondition", "انتهت صلاحية كود الخصم");
-    }
-
-    return { ok: true, code, percentOff: Math.min(100, Math.max(0, Number(promo.percentOff) || 0)) };
+    return {
+      ok: true,
+      code,
+      percentOff: Math.min(100, Math.max(0, Number(promo.percentOff) || 0)),
+      amountOff: Math.max(0, Number(promo.amountOff) || 0),
+      discountType: promo.discountType === "fixed" ? "fixed" : "percent",
+      maxDiscount: Number(promo.maxDiscount) || null,
+      minOrder: evaluated.minOrder,
+      discount: evaluated.discount,
+    };
   }
 );
 

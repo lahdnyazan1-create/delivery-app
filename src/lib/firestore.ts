@@ -572,10 +572,26 @@ export const fetchAllRatings = async (limitCount = 100): Promise<RatingDoc[]> =>
 export const addPromoCode = async (
   code: string,
   percentOff: number,
+  options?: {
+    discountType?: "percent" | "fixed";
+    amountOff?: number;
+    minOrder?: number;
+    maxDiscount?: number;
+    maxUses?: number;
+    firstOrderOnly?: boolean;
+    restaurantIds?: string[];
+  },
 ): Promise<void> => {
   const ref = doc(db, "promoCodes", code.trim().toUpperCase());
   await setDoc(ref, {
     percentOff: Number(percentOff),
+    discountType: options?.discountType || "percent",
+    amountOff: Math.max(0, Number(options?.amountOff) || 0),
+    minOrder: Math.max(0, Number(options?.minOrder) || 0),
+    maxDiscount: Math.max(0, Number(options?.maxDiscount) || 0),
+    maxUses: Math.max(0, Number(options?.maxUses) || 0),
+    firstOrderOnly: options?.firstOrderOnly === true,
+    restaurantIds: Array.isArray(options?.restaurantIds) ? options.restaurantIds : [],
     active: true,
     createdAt: serverTimestamp(),
   });
@@ -583,7 +599,16 @@ export const addPromoCode = async (
 
 export const updatePromoCode = async (
   code: string,
-  data: Partial<{ percentOff: number; active: boolean }>,
+  data: Partial<{
+    percentOff: number;
+    active: boolean;
+    discountType: "percent" | "fixed";
+    amountOff: number;
+    minOrder: number;
+    maxDiscount: number;
+    maxUses: number;
+    firstOrderOnly: boolean;
+  }>,
 ) => {
   const ref = doc(db, "promoCodes", code);
   await updateDoc(ref, { ...data, updatedAt: serverTimestamp() });

@@ -4,6 +4,7 @@
 
 import React, { useEffect, useState } from "react";
 import { useToastStore } from "@/store/useToastStore";
+import { useAppStore } from "@/store/useAppStore";
 import {
   fetchPromoCodes,
   addPromoCode,
@@ -11,14 +12,24 @@ import {
   deletePromoCodeDoc,
 } from "@/lib/firestore";
 import { inputClass, labelClass } from "./shared";
+import type { PromoCode } from "@/types/database";
 
 export function PromoCodesTab() {
+  const { restaurants } = useAppStore();
   // ---------------- Real Promo Codes state (منفصل عن promoTag الزخرفي) ----------------
-  const [promoList, setPromoList] = useState<
-    { code: string; percentOff: number; active: boolean }[]
-  >([]);
+  const [promoList, setPromoList] = useState<PromoCode[]>([]);
   const [promoListLoading, setPromoListLoading] = useState(false);
-  const [promoForm, setPromoForm] = useState({ code: "", percentOff: 10 });
+  const [promoForm, setPromoForm] = useState({
+    code: "",
+    discountType: "percent" as "percent" | "fixed",
+    percentOff: 10,
+    amountOff: 5,
+    minOrder: 0,
+    maxDiscount: 0,
+    maxUses: 0,
+    firstOrderOnly: false,
+    restaurantIds: [] as string[],
+  });
   const [promoBusy, setPromoBusy] = useState(false);
   const [promoError, setPromoError] = useState("");
 
@@ -48,8 +59,26 @@ export function PromoCodesTab() {
     setPromoBusy(true);
     setPromoError("");
     try {
-      await addPromoCode(promoForm.code.trim(), promoForm.percentOff);
-      setPromoForm({ code: "", percentOff: 10 });
+      await addPromoCode(promoForm.code.trim(), promoForm.percentOff, {
+        discountType: promoForm.discountType,
+        amountOff: promoForm.amountOff,
+        minOrder: promoForm.minOrder,
+        maxDiscount: promoForm.maxDiscount,
+        maxUses: promoForm.maxUses,
+        firstOrderOnly: promoForm.firstOrderOnly,
+        restaurantIds: promoForm.restaurantIds,
+      });
+      setPromoForm({
+        code: "",
+        discountType: "percent",
+        percentOff: 10,
+        amountOff: 5,
+        minOrder: 0,
+        maxDiscount: 0,
+        maxUses: 0,
+        firstOrderOnly: false,
+        restaurantIds: [],
+      });
       await loadPromoCodes();
     } catch (error: any) {
       setPromoError(`فشلت الإضافة: ${error?.message || "خطأ غير معروف"}`);
@@ -132,20 +161,118 @@ export function PromoCodesTab() {
             />
           </div>
           <div>
-            <label className={labelClass}>نسبة الخصم %</label>
-            <input
-              type="number"
-              min={1}
-              max={100}
-              value={promoForm.percentOff}
+            <label className={labelClass}>نوع الخصم</label>
+            <select
+              value={promoForm.discountType}
               onChange={(e) =>
                 setPromoForm({
                   ...promoForm,
-                  percentOff: Number(e.target.value),
+                  discountType: e.target.value as "percent" | "fixed",
                 })
               }
               className={inputClass}
-            />
+            >
+              <option value="percent">نسبة %</option>
+              <option value="fixed">مبلغ ثابت</option>
+            </select>
+          </div>
+          {promoForm.discountType === "percent" ? (
+            <div>
+              <label className={labelClass}>نسبة الخصم %</label>
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={promoForm.percentOff}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, percentOff: Number(e.target.value) })
+                }
+                className={inputClass}
+              />
+            </div>
+          ) : (
+            <div>
+              <label className={labelClass}>مبلغ الخصم</label>
+              <input
+                type="number"
+                min={1}
+                value={promoForm.amountOff}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, amountOff: Number(e.target.value) })
+                }
+                className={inputClass}
+              />
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className={labelClass}>حد أدنى للطلب</label>
+              <input
+                type="number"
+                min={0}
+                value={promoForm.minOrder}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, minOrder: Number(e.target.value) })
+                }
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>سقف الخصم</label>
+              <input
+                type="number"
+                min={0}
+                value={promoForm.maxDiscount}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, maxDiscount: Number(e.target.value) })
+                }
+                className={inputClass}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>حد مرات الاستخدام (0=بلا حد)</label>
+              <input
+                type="number"
+                min={0}
+                value={promoForm.maxUses}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, maxUses: Number(e.target.value) })
+                }
+                className={inputClass}
+              />
+            </div>
+            <div className="col-span-2">
+              <label className={labelClass}>مطاعم محددة (بلا اختيار = الكل)</label>
+              <select
+                multiple
+                size={3}
+                value={promoForm.restaurantIds}
+                onChange={(e) =>
+                  setPromoForm({
+                    ...promoForm,
+                    restaurantIds: Array.from(e.target.selectedOptions).map(
+                      (o) => o.value,
+                    ),
+                  })
+                }
+                className={inputClass}
+              >
+                {restaurants.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}</option>
+                ))}
+              </select>
+            </div>
+            <label className="flex items-center gap-2 self-end pb-2 text-xs font-bold">
+              <input
+                type="checkbox"
+                checked={promoForm.firstOrderOnly}
+                onChange={(e) =>
+                  setPromoForm({ ...promoForm, firstOrderOnly: e.target.checked })
+                }
+                className="size-4"
+              />
+              أول طلب فقط
+            </label>
           </div>
           <button
             type="submit"
@@ -202,7 +329,7 @@ function PromoCard({
   onSavePercent,
   onDelete,
 }: {
-  promo: { code: string; percentOff: number; active: boolean };
+  promo: PromoCode;
   onToggle: (code: string, active: boolean) => void;
   onSavePercent: (code: string, percent: number) => void;
   onDelete: (code: string) => void;
@@ -219,7 +346,13 @@ function PromoCard({
         <div>
           <p className="font-mono text-base font-bold">{promo.code}</p>
           <p className="text-xs text-foreground-muted">
-            خصم {promo.percentOff}%
+            {promo.discountType === "fixed"
+              ? `خصم ${promo.amountOff || 0}`
+              : `خصم ${promo.percentOff}%`}
+            {promo.minOrder ? ` · حد أدنى ${promo.minOrder}` : ""}
+            {promo.maxUses ? ` · ${promo.usedBy?.length || 0}/${promo.maxUses}` : ""}
+            {promo.firstOrderOnly ? " · أول طلب" : ""}
+            {promo.restaurantIds?.length ? ` · ${promo.restaurantIds.length} مطعم` : ""}
           </p>
         </div>
         <div className="flex items-center gap-2">

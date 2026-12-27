@@ -11,6 +11,8 @@ interface CartState {
   appliedPromo: string | null;
   /** نسبة الخصم المُتحقَّق منها من الخادم عبر checkPromo — مصدر الحقيقة للحساب */
   appliedPromoPercent: number | null;
+  /** قاعدة الخصم الكاملة (ثابت/سقف/حد أدنى) بعد تحقق الخادم */
+  appliedPromoRule: import("@/lib/calcTotals").AppliedPromoRule | null;
   selectedZoneId: string | null;
   deliveryAddressDetails: string;
   orderNotes: string;
@@ -39,6 +41,7 @@ export const useCartStore = create<CartState>()(
       cartRestaurantId: null,
       appliedPromo: null,
       appliedPromoPercent: null,
+      appliedPromoRule: null,
       selectedZoneId: null,
       deliveryAddressDetails: "",
       orderNotes: "",
@@ -83,7 +86,7 @@ export const useCartStore = create<CartState>()(
       replaceCartAndAdd: (dishId, restaurantId, notes = "", selectedAddons = [], quantity = 1) => {
         // ✅ يجب تصفير النسبة أيضاً — إبقاؤها كان يعرض خصماً وهمياً على السلة
         //    الجديدة لا يعترف به الخادم وقت الطلب
-        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null, checkoutKey: null });
+        set({ cart: [{ dishId, quantity: Math.max(1, Math.floor(quantity)), notes, selectedAddons }], cartRestaurantId: restaurantId, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null });
       },
 
       // ✅ الحذف/التعديل يُميّزان نسخ الطبق (ملاحظات/إضافات مختلفة) —
@@ -109,30 +112,58 @@ export const useCartStore = create<CartState>()(
         set({ cart: newCart });
       },
 
-      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null, checkoutKey: null }); },
+      clearCart: () => { set({ cart: [], cartRestaurantId: null, appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null, checkoutKey: null }); },
 
       // ✅ التحقق يتم عبر checkPromo Cloud Function — لم تعد قائمة الأكواد
       //    تُقرأ من العميل إطلاقاً (خصوصية + استحالة التعداد)
       applyPromo: async (code) => {
         const trimmed = code.trim().toUpperCase();
         if (!trimmed) return { ok: false, message: "أدخل كود الخصم" };
-        const result = await checkPromoCode(trimmed);
+        const { subtotal } = get().getCartTotal();
+        const result = await checkPromoCode(trimmed, {
+          restaurantId: get().cartRestaurantId,
+          subtotal,
+        });
         if (!result.ok) return { ok: false, message: result.message };
-        set({ appliedPromo: trimmed, appliedPromoPercent: result.percentOff });
-        return { ok: true, message: `تم تطبيق خصم ${result.percentOff}%` };
+        const rule: import("@/lib/calcTotals").AppliedPromoRule | null =
+          result.discountType
+            ? {
+                discountType: result.discountType,
+                percentOff: result.percentOff,
+                amountOff: result.amountOff,
+                maxDiscount: result.maxDiscount ?? null,
+              }
+            : null;
+        set({
+          appliedPromo: trimmed,
+          appliedPromoPercent: result.percentOff,
+          appliedPromoRule: rule,
+        });
+        const label =
+          result.discountType === "fixed"
+            ? `${result.amountOff || 0}`
+            : `${result.percentOff}%`;
+        return { ok: true, message: `تم تطبيق الخصم (${label})` };
       },
 
-      removePromo: () => set({ appliedPromo: null, appliedPromoPercent: null }),
+      removePromo: () =>
+        set({ appliedPromo: null, appliedPromoPercent: null, appliedPromoRule: null }),
       setSelectedZoneId: (zoneId) => set({ selectedZoneId: zoneId }),
       setDeliveryAddressDetails: (details) => set({ deliveryAddressDetails: details }),
       setOrderNotes: (notes) => set({ orderNotes: notes }),
 
       getCartTotal: () => {
-        const { cart, appliedPromoPercent, selectedZoneId } = get();
+        const { cart, appliedPromoPercent, appliedPromoRule, selectedZoneId } = get();
         const { dishes, zones } = useDataStore.getState();
         const zone = zones.find((z) => z.id === selectedZoneId);
         const deliveryFee = zone ? zone.deliveryFee : 0;
-        return calcTotals(cart, dishes, appliedPromoPercent, deliveryFee);
+        return calcTotals(
+          cart,
+          dishes,
+          appliedPromoPercent,
+          deliveryFee,
+          appliedPromoRule,
+        );
       },
     }),
     {
@@ -146,6 +177,7 @@ export const useCartStore = create<CartState>()(
         cartRestaurantId: state.cartRestaurantId,
         appliedPromo: state.appliedPromo,
         appliedPromoPercent: state.appliedPromoPercent,
+        appliedPromoRule: state.appliedPromoRule,
         selectedZoneId: state.selectedZoneId,
         deliveryAddressDetails: state.deliveryAddressDetails,
         orderNotes: state.orderNotes,
