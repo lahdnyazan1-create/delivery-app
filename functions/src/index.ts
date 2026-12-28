@@ -3288,6 +3288,7 @@ type AccountDeletionPhase =
   | "addresses"
   | "notifications"
   | "ratings"
+  | "extras"
   | "profile"
   | "auth"
   | "done";
@@ -3299,6 +3300,7 @@ const ACCOUNT_DELETION_PHASES: AccountDeletionPhase[] = [
   "addresses",
   "notifications",
   "ratings",
+  "extras",
   "profile",
   "auth",
   "done",
@@ -3326,6 +3328,8 @@ interface AccountDeletionState {
     orders: number;
     supportTickets: number;
     supportMessages: number;
+    outboxEvents: number;
+    disputesAnonymized: number;
     addresses: number;
     notifications: number;
     ratings: number;
@@ -3508,6 +3512,8 @@ async function runAccountDeletion(params: {
     orders: 0,
     supportTickets: 0,
     supportMessages: 0,
+    outboxEvents: 0,
+    disputesAnonymized: 0,
     addresses: 0,
     notifications: 0,
     ratings: 0,
@@ -3775,6 +3781,57 @@ async function runAccountDeletion(params: {
           cursors.ratings = null;
           phaseIndex += 1;
         }
+        await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
+        continue;
+      }
+
+      // ✅ جرد إضافي: مجموعات تحمل معرّف المستخدم ولم تكن مشمولة سابقاً.
+      //    - notificationOutbox: لا قيمة محاسبية ⇒ حذف.
+      //    - payableDisputes: سجل محاسبي ⇒ إخفاء هوية الفاتح فقط.
+      //    - orderEdits: سجل تدقيق ⇒ يبقى بلا تغيير (المعرّف فقط، لا PII نصي).
+      if (phase === "extras") {
+        // (1) صندوق الإشعارات
+        const outbox = await db
+          .collection("notificationOutbox")
+          .where("userId", "==", uid)
+          .limit(DELETION_BATCH)
+          .get();
+        if (!outbox.empty) {
+          const batch = db.batch();
+          outbox.docs.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          counts.outboxEvents += outbox.size;
+          await persist({ phase, status: "in_progress" });
+          return {
+            ok: true,
+            status: "in_progress",
+            phase,
+            counts,
+            remainingPhases: ACCOUNT_DELETION_PHASES.slice(phaseIndex),
+            message: "جارٍ إفراغ صندوق الإشعارات — أعد الاستدعاء للاستكمال",
+          };
+        }
+
+        // (2) نزاعات المستحقات المفتوحة بمعرّف المستخدم
+        const disputes = await db
+          .collection("payableDisputes")
+          .where("openedBy", "==", uid)
+          .limit(DELETION_BATCH)
+          .get();
+        if (!disputes.empty) {
+          const batch = db.batch();
+          disputes.docs.forEach((d) => {
+            batch.set(
+              d.ref,
+              { openedBy: "deleted", anonymizedAt: Timestamp.now() },
+              { merge: true },
+            );
+          });
+          await batch.commit();
+          counts.disputesAnonymized += disputes.size;
+        }
+
+        phaseIndex += 1;
         await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
         continue;
       }

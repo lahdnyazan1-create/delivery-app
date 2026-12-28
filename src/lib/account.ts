@@ -31,6 +31,8 @@ export interface AccountDeletionResult {
     orders: number;
     supportTickets: number;
     supportMessages: number;
+    outboxEvents: number;
+    disputesAnonymized: number;
     addresses: number;
     notifications: number;
     ratings: number;
