@@ -20,9 +20,10 @@ import { formatPrice } from "@/constants/currency";
 import type { DriverWallet, Settlement } from "@/types/database";
 import { settleRestaurantPayable } from "@/lib/orders";
 import { CommissionMigrationPanel } from "@/components/admin/CommissionMigrationPanel";
+import { PartyStatementPanel } from "@/components/admin/PartyStatementPanel";
 import { useToastStore } from "@/store/useToastStore";
 import { downloadCsv, stampForFilename } from "@/lib/csv";
-import { isFullAdminRole } from "@/lib/roles";
+import { isFinanceRole, isFullAdminRole } from "@/lib/roles";
 
 interface LedgerEntry {
   id: string;
@@ -403,6 +404,7 @@ export function FinanceTab() {
           </div>
         )}
       </section>
+      <PartyStatementPanel canCorrect={isFinanceRole(user?.role)} />
       {isFullAdminRole(user?.role) && <CommissionMigrationPanel />}
     </div>
   );

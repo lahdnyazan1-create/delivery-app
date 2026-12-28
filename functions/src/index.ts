@@ -1230,6 +1230,73 @@ export const updateOrderStatus = onCall(
           postedBy: uid,
           createdAt: now,
         });
+
+        // ✅ دفتر أستاذ مركزي: قيد مستقل لكل طرف بمعرّف حتمي
+        //    (`ledger/{orderId}__party`) فلا يمكن أن يتكرر القيد عند إعادة المحاولة،
+        //    ولا يُعدَّل قيد قائم — التصحيح يكون بقيد مقابل فقط.
+        const groupId = orderId;
+        const baseEntry = {
+          groupId,
+          orderId,
+          restaurantId: orderData.restaurantId,
+          restaurantName: orderData.restaurantName || null,
+          courierId,
+          currency: "ILS",
+          status: "posted",
+          corrects: null,
+          createdAt: now,
+          postedBy: uid,
+        };
+        t.set(db.doc(`ledger/${orderId}__restaurant`), {
+          ...baseEntry,
+          entryId: `${orderId}__restaurant`,
+          type: "restaurant_payable",
+          partyKind: "restaurant",
+          partyId: orderData.restaurantId,
+          debit: 0,
+          credit: restaurantPayable,
+          amount: restaurantPayable,
+          grossFood: round2(Number(orderData.subtotal) || 0),
+          discount: round2(Number(orderData.discount) || 0),
+          commission: platformCommission,
+          commissionPercent,
+          commissionSource: commission.source,
+        });
+        t.set(db.doc(`ledger/${orderId}__courier`), {
+          ...baseEntry,
+          entryId: `${orderId}__courier`,
+          type: "courier_earning",
+          partyKind: "courier",
+          partyId: courierId,
+          debit: 0,
+          credit: courierEarning,
+          amount: courierEarning,
+          cashCollected: collected,
+          cashDueToAdmin,
+        });
+        t.set(db.doc(`ledger/${orderId}__platform`), {
+          ...baseEntry,
+          entryId: `${orderId}__platform`,
+          type: "platform_commission",
+          partyKind: "platform",
+          partyId: "platform",
+          debit: 0,
+          credit: platformCommission,
+          amount: platformCommission,
+        });
+        t.set(db.doc(`ledger/${orderId}__cod`), {
+          ...baseEntry,
+          entryId: `${orderId}__cod`,
+          type: "cod_collected",
+          partyKind: "courier",
+          partyId: courierId,
+          debit: 0,
+          credit: 0,
+          amount: round2(collected - courierEarning),
+          cashCollected: collected,
+          cashVariance: round2(collected - orderTotal),
+          note: "كاش محصَّل من العميل يستحق للمنصة بعد استبعاد مستحق المندوب",
+        });
         t.delete(boardRef);
 
         return {
@@ -1647,6 +1714,13 @@ export const settleDriverCash = onCall(
       t.set(db.doc(`ledger/${settlementRef.id}`), {
         entryId: settlementRef.id,
         type: "driver_cash_settlement",
+        partyKind: "courier",
+        partyId: driverId,
+        debit: received,
+        credit: 0,
+        amount: received,
+        status: "posted",
+        corrects: null,
         driverId,
         amountExpected: expected,
         amountReceived: received,
@@ -1786,6 +1860,13 @@ export const settleRestaurantPayable = onCall(
       t.set(db.doc(`ledger/${payoutRef.id}`), {
         entryId: payoutRef.id,
         type: "restaurant_payout",
+        partyKind: "restaurant",
+        partyId: restaurantId,
+        debit: paid,
+        credit: 0,
+        amount: paid,
+        status: "posted",
+        corrects: null,
         restaurantId,
         amountExpected: pending,
         amountPaid: paid,
@@ -1813,6 +1894,446 @@ export const settleRestaurantPayable = onCall(
  * ✅ دالة جديدة: قبول أو رفض دعوة الطلب المفضل
  * يستخدمها الشوفير للرد على دعوات الطلبات ذات الأولوية
  */
+// ============================================================================
+// ✅ Cycle B — النواة المالية: كشوف حساب الأطراف، القيود التصحيحية، النزاعات
+//    مبادئ ثابتة:
+//    - الدفتر `ledger` ملحق-فقط (append-only): لا تعديل ولا حذف لأي مبلغ.
+//    - أي تصحيح = قيد جديد `type: "correction"` يحمل `corrects` و`reason`.
+//    - معرّفات القيود حتمية (`{orderId}__party`) أو مشتقة من مفتاح العملية،
+//      فلا يمكن أن يتكرر قيد عند إعادة المحاولة.
+//    - النزاع سجل مستقل `payableDisputes/{entryId}` فلا يلمس القيد الأصلي.
+// ============================================================================
+
+const STATEMENT_MAX_LIMIT = 200;
+const STATEMENT_DEFAULT_LIMIT = 50;
+const LEDGER_PARTIES = ["restaurant", "courier", "platform"] as const;
+type LedgerParty = (typeof LEDGER_PARTIES)[number];
+
+function parseStatementRange(fromRaw: unknown, toRaw: unknown) {
+  const now = Date.now();
+  const defaultFrom = now - 30 * 24 * 60 * 60 * 1000;
+  const fromMs = typeof fromRaw === "number" && Number.isFinite(fromRaw) ? fromRaw : defaultFrom;
+  const toMs = typeof toRaw === "number" && Number.isFinite(toRaw) ? toRaw : now + 60_000;
+  if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs) {
+    throw new HttpsError("invalid-argument", "نطاق التاريخ غير صالح");
+  }
+  if (toMs - fromMs > 400 * 24 * 60 * 60 * 1000) {
+    throw new HttpsError("invalid-argument", "النطاق الأقصى للكشف 400 يوم — قسّمه إلى فترات");
+  }
+  return { from: Timestamp.fromMillis(fromMs), to: Timestamp.fromMillis(toMs) };
+}
+
+/**
+ * ✅ كشف حساب طرف (مطعم/مندوب/المنصة) من الدفتر المركزي + رصيده الحالي.
+ *    الصلاحية: المالية/الإدارة لأي طرف، وصاحب المطعم أو المندوب لطرفه فقط.
+ */
+export const getPartyStatement = onCall<{
+  partyKind?: LedgerParty;
+  partyId?: string;
+  from?: number;
+  to?: number;
+  limit?: number;
+  cursor?: string;
+}>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 120 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
+    assertRateLimit(uid, "getPartyStatement", 60, 60_000);
+
+    const partyKind = (request.data?.partyKind || "restaurant") as LedgerParty;
+    if (!LEDGER_PARTIES.includes(partyKind)) {
+      throw new HttpsError("invalid-argument", "نوع الطرف غير معروف");
+    }
+    const partyIdRaw = request.data?.partyId;
+    let partyId = typeof partyIdRaw === "string" ? partyIdRaw.trim() : "";
+    if (partyKind === "platform") partyId = "platform";
+    if (!partyId) throw new HttpsError("invalid-argument", "معرّف الطرف مطلوب");
+    if (partyId.length > 128) throw new HttpsError("invalid-argument", "معرّف الطرف غير صالح");
+
+    const { from, to } = parseStatementRange(request.data?.from, request.data?.to);
+    const limit = Math.min(
+      STATEMENT_MAX_LIMIT,
+      Math.max(1, Number(request.data?.limit) || STATEMENT_DEFAULT_LIMIT),
+    );
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    const userData = userSnap.data() || {};
+    const role = userData.role as string | undefined;
+    const isFinance = isFinanceRole(role);
+    if (!isFinance) {
+      let allowed = false;
+      if (partyKind === "courier" && partyId === uid) allowed = true;
+      if (partyKind === "restaurant" && (role === "vendor" || role === "staff")) {
+        const restSnap = await db.doc(`restaurants/${partyId}`).get();
+        const rest = restSnap.data() || {};
+        allowed =
+          role === "staff"
+            ? userData.restaurantId === partyId
+            : rest.ownerId === uid;
+      }
+      if (!allowed) throw new HttpsError("permission-denied", "غير مصرح بعرض هذا الكشف");
+    }
+
+    // قيود الصفحة الواحدة.
+    let q = db
+      .collection("ledger")
+      .where("partyKind", "==", partyKind)
+      .where("partyId", "==", partyId)
+      .where("createdAt", ">=", from)
+      .where("createdAt", "<", to)
+      .orderBy("createdAt", "desc");
+    const cursor = typeof request.data?.cursor === "string" ? request.data.cursor : "";
+    if (cursor) {
+      const cursorSnap = await db.doc(`ledger/${cursor}`).get();
+      if (!cursorSnap.exists) throw new HttpsError("invalid-argument", "مؤشر صفحة غير صالح");
+      q = q.startAfter(cursorSnap);
+    }
+    const page = await q.limit(limit + 1).get();
+    const docs = page.docs.slice(0, limit);
+
+    let credit = 0;
+    let debit = 0;
+    let corrections = 0;
+    const entries = docs.map((d) => {
+      const data = d.data() || {};
+      const amount = round2(Number(data.amount) || 0);
+      const isCorrection = data.type === "correction";
+      if (isCorrection) {
+        corrections += amount;
+      } else {
+        credit += round2(Number(data.credit) || 0);
+        debit += round2(Number(data.debit) || 0);
+      }
+      return {
+        entryId: d.id,
+        type: String(data.type || "unknown"),
+        amount,
+        credit: round2(Number(data.credit) || 0),
+        debit: round2(Number(data.debit) || 0),
+        orderId: data.orderId || null,
+        restaurantId: data.restaurantId || null,
+        courierId: data.courierId || null,
+        corrects: data.corrects || null,
+        reason: data.reason || null,
+        createdAt: data.createdAt?.toMillis?.() ?? null,
+        actorId: data.postedBy || null,
+      };
+    });
+
+    // النزاعات المفتوحة على قيود هذا الطرف داخل النطاق (بلا لمس القيد).
+    const disputeIds = docs.map((d) => d.id);
+    const disputes: Record<string, any> = {};
+    if (disputeIds.length > 0) {
+      const ds = await db
+        .collection("payableDisputes")
+        .where("entryId", "in", disputeIds.slice(0, 10))
+        .limit(10)
+        .get();
+      ds.docs.forEach((d) => {
+        const data = d.data() || {};
+        disputes[String(data.entryId)] = {
+          status: data.status || "open",
+          reason: data.reason || null,
+        };
+      });
+    }
+
+    // الرصيد الحالي للطرف من محفظته (مصدر الحقيقة التشغيلي).
+    let balance: Record<string, any> = {};
+    if (partyKind === "restaurant") {
+      const snap = await db.doc(`restaurantWallets/${partyId}`).get();
+      const w = snap.data() || {};
+      balance = {
+        pendingBalance: round2(Number(w.pendingBalance) || 0),
+        lifetimeEarned: round2(Number(w.lifetimeEarned) || 0),
+      };
+    } else if (partyKind === "courier") {
+      const snap = await db.doc(`driverWallets/${partyId}`).get();
+      const w = snap.data() || {};
+      balance = {
+        cashDueToAdmin: round2(
+          Number(w.cashDueToAdmin !== undefined ? w.cashDueToAdmin : w.totalCashInHand) || 0,
+        ),
+        totalEarnings: round2(Number(w.totalEarnings) || 0),
+      };
+    } else {
+      const snap = await db.doc("platformWallet/main").get();
+      const w = snap.data() || {};
+      balance = {
+        commissionRevenue: round2(Number(w.commissionRevenue) || 0),
+        ordersCount: Number(w.ordersCount) || 0,
+      };
+    }
+
+    return {
+      ok: true,
+      partyKind,
+      partyId,
+      from: from.toMillis(),
+      to: to.toMillis(),
+      entries,
+      disputes,
+      summary: {
+        credit: round2(credit),
+        debit: round2(debit),
+        corrections: round2(corrections),
+        net: round2(credit - debit + corrections),
+        pageCount: entries.length,
+      },
+      balance,
+      hasMore: page.docs.length > limit,
+      nextCursor: page.docs.length > limit ? docs[docs.length - 1].id : null,
+    };
+  },
+);
+
+/**
+ * ✅ قيد تصحيحي (append-only): لا يعدّل القيد الأصلي ولا يحذفه.
+ *    مالية/إدارة فقط، مع سبب إلزامي ومفتاح عملية يمنع التكرار، وحد أقصى
+ *    يساوي أصل القيد لمنع «تصحيح» يضخّم رصيداً.
+ */
+export const postLedgerCorrection = onCall<{
+  originalEntryId?: string;
+  amount?: number;
+  reason?: string;
+  operationKey?: string;
+  applyToBalance?: boolean;
+}>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
+    assertRateLimit(uid, "postLedgerCorrection", 20, 60_000);
+    await assertDurableRateLimit(uid, "postLedgerCorrection", 10, 60_000);
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    if (!isFinanceRole(userSnap.data()?.role)) {
+      throw new HttpsError("permission-denied", "المالية أو الإدارة فقط");
+    }
+
+    const originalEntryId =
+      typeof request.data?.originalEntryId === "string"
+        ? request.data.originalEntryId.trim()
+        : "";
+    if (!originalEntryId || originalEntryId.length > 200) {
+      throw new HttpsError("invalid-argument", "معرّف القيد الأصلي مطلوب");
+    }
+    const amount = round2(Number(request.data?.amount));
+    if (!Number.isFinite(amount) || amount === 0 || Math.abs(amount) > 1_000_000) {
+      throw new HttpsError("invalid-argument", "مبلغ التصحيح غير صالح");
+    }
+    const reason =
+      typeof request.data?.reason === "string" ? request.data.reason.trim() : "";
+    if (reason.length < 10 || reason.length > 500) {
+      throw new HttpsError("invalid-argument", "سبب التصحيح مطلوب (10–500 حرف)");
+    }
+    const operationKeyRaw =
+      typeof request.data?.operationKey === "string" ? request.data.operationKey.trim() : "";
+    if (operationKeyRaw && operationKeyRaw.length > 128) {
+      throw new HttpsError("invalid-argument", "مفتاح العملية غير صالح");
+    }
+    const operationKey = operationKeyRaw || db.collection("_scratch").doc().id;
+    const applyToBalance = request.data?.applyToBalance !== false;
+
+    const summary = await db.runTransaction(async (t) => {
+      const now = Timestamp.now();
+      const correctionRef = db.doc(`ledger/corr_${operationKey}`);
+      const existing = await t.get(correctionRef);
+      if (existing.exists) {
+        return { duplicate: true, correctionId: correctionRef.id, amount, balanceAfter: null };
+      }
+
+      const originalSnap = await t.get(db.doc(`ledger/${originalEntryId}`));
+      if (!originalSnap.exists) throw new HttpsError("not-found", "القيد الأصلي غير موجود");
+      const original = originalSnap.data()!;
+      if (original.type === "correction") {
+        throw new HttpsError(
+          "failed-precondition",
+          "لا يُصحَّح قيد تصحيحي — أنشئ قيداً مقابلاً لقيده الأصلي",
+        );
+      }
+      const baseAmount = round2(
+        Number(original.amount) ||
+          Math.max(Number(original.credit) || 0, Number(original.debit) || 0),
+      );
+      if (Math.abs(amount) > baseAmount + 0.009) {
+        throw new HttpsError(
+          "failed-precondition",
+          "مبلغ التصحيح يتجاوز قيمة القيد الأصلي",
+        );
+      }
+
+      const partyKind = String(original.partyKind || "");
+      const partyId = String(original.partyId || "");
+      if (!["restaurant", "courier", "platform"].includes(partyKind) || !partyId) {
+        throw new HttpsError(
+          "failed-precondition",
+          "القيد الأصلي لا يحمل طرفاً محاسبياً — لا يمكن تصحيحه آلياً",
+        );
+      }
+
+      let balanceAfter: number | null = null;
+      if (applyToBalance) {
+        if (partyKind === "restaurant") {
+          const walletRef = db.doc(`restaurantWallets/${partyId}`);
+          const walletSnap = await t.get(walletRef);
+          const pending = round2(Number(walletSnap.data()?.pendingBalance) || 0);
+          const next = round2(Math.max(0, pending + amount));
+          t.set(
+            walletRef,
+            { pendingBalance: next, updatedAt: now },
+            { merge: true },
+          );
+          balanceAfter = next;
+        } else if (partyKind === "courier") {
+          const walletRef = db.doc(`driverWallets/${partyId}`);
+          const walletSnap = await t.get(walletRef);
+          const current = round2(
+            Number(walletSnap.data()?.cashDueToAdmin) || 0,
+          );
+          const next = round2(Math.max(0, current - amount));
+          t.set(walletRef, { cashDueToAdmin: next, updatedAt: now }, { merge: true });
+          balanceAfter = next;
+        } else {
+          const walletRef = db.doc("platformWallet/main");
+          const walletSnap = await t.get(walletRef);
+          const current = round2(Number(walletSnap.data()?.commissionRevenue) || 0);
+          const next = round2(current - amount);
+          t.set(walletRef, { commissionRevenue: next, updatedAt: now }, { merge: true });
+          balanceAfter = next;
+        }
+      }
+
+      t.set(correctionRef, {
+        entryId: correctionRef.id,
+        type: "correction",
+        groupId: original.groupId || originalEntryId,
+        corrects: originalEntryId,
+        partyKind,
+        partyId,
+        orderId: original.orderId || null,
+        restaurantId: original.restaurantId || null,
+        courierId: original.courierId || null,
+        currency: "ILS",
+        debit: amount < 0 ? round2(Math.abs(amount)) : 0,
+        credit: amount > 0 ? amount : 0,
+        amount,
+        status: "posted",
+        reason,
+        operationKey,
+        applyToBalance,
+        balanceAfter,
+        postedBy: uid,
+        postedByName: userSnap.data()?.displayName || null,
+        createdAt: now,
+      });
+
+      return { duplicate: false, correctionId: correctionRef.id, amount, balanceAfter };
+    });
+
+    return { ok: true, ...summary };
+  },
+);
+
+/**
+ * ✅ نزاع على مستحق (مطعم أو مندوب): يفتح سجلاً مستقلاً بجانب القيد.
+ *    لا يغيّر أي مبلغ، ولا يجمّد الدفعات تلقائياً — القرار للمالية.
+ */
+export const setPayableDispute = onCall<{
+  entryId?: string;
+  action?: "open" | "resolve";
+  reason?: string;
+  resolution?: "accepted" | "rejected";
+}>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
+    assertRateLimit(uid, "setPayableDispute", 20, 60_000);
+
+    const entryId = typeof request.data?.entryId === "string" ? request.data.entryId.trim() : "";
+    if (!entryId || entryId.length > 200) {
+      throw new HttpsError("invalid-argument", "معرّف القيد مطلوب");
+    }
+    const action = request.data?.action;
+    if (action !== "open" && action !== "resolve") {
+      throw new HttpsError("invalid-argument", "إجراء غير معروف");
+    }
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    const userData = userSnap.data() || {};
+    const role = userData.role as string | undefined;
+    const isFinance = isFinanceRole(role);
+
+    const entrySnap = await db.doc(`ledger/${entryId}`).get();
+    if (!entrySnap.exists) throw new HttpsError("not-found", "القيد غير موجود");
+    const entry = entrySnap.data()!;
+
+    if (!isFinance) {
+      let allowed = false;
+      if (entry.partyKind === "courier" && entry.partyId === uid) allowed = true;
+      if (entry.partyKind === "restaurant" && (role === "vendor" || role === "staff")) {
+        allowed =
+          role === "staff"
+            ? userData.restaurantId === entry.partyId
+            : (await db.doc(`restaurants/${entry.partyId}`).get()).data()?.ownerId === uid;
+      }
+      if (!allowed) throw new HttpsError("permission-denied", "غير مصرح بهذا القيد");
+      if (action === "resolve") {
+        throw new HttpsError("permission-denied", "حل النزاع للمالية فقط");
+      }
+    }
+
+    const disputeRef = db.doc(`payableDisputes/${entryId}`);
+    const now = Timestamp.now();
+    if (action === "open") {
+      const reason =
+        typeof request.data?.reason === "string" ? request.data.reason.trim() : "";
+      if (reason.length < 5 || reason.length > 400) {
+        throw new HttpsError("invalid-argument", "سبب النزاع مطلوب (5–400 حرف)");
+      }
+      const existing = await disputeRef.get();
+      if (existing.exists && existing.data()?.status === "open") {
+        return { ok: true, status: "open", duplicate: true };
+      }
+      await disputeRef.set(
+        {
+          entryId,
+          partyKind: entry.partyKind || null,
+          partyId: entry.partyId || null,
+          amount: round2(Number(entry.amount) || 0),
+          status: "open",
+          reason,
+          openedBy: uid,
+          openedAt: now,
+          resolvedBy: null,
+          resolvedAt: null,
+          resolution: null,
+        },
+        { merge: true },
+      );
+      return { ok: true, status: "open", duplicate: false };
+    }
+
+    const resolution = request.data?.resolution;
+    if (resolution !== "accepted" && resolution !== "rejected") {
+      throw new HttpsError("invalid-argument", "قرار النزاع غير معروف");
+    }
+    await disputeRef.set(
+      {
+        entryId,
+        status: resolution === "accepted" ? "accepted" : "rejected",
+        resolution,
+        resolvedBy: uid,
+        resolvedAt: now,
+      },
+      { merge: true },
+    );
+    return { ok: true, status: resolution, duplicate: false };
+  },
+);
+
 export const respondToCourierInvite = onCall(
   { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {

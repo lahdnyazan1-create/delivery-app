@@ -284,6 +284,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ✅ نزاعات المستحقات — المالية تقرأ، والكتابة عبر Cloud Functions فقط
+    match /payableDisputes/{entryId} {
+      allow read: if isFinance();
+      allow write: if false;
+    }
+
     // ✅ أقفال بناء التقارير — لا وصول من العميل إطلاقاً
     match /reportLocks/{dateKey} {
       allow read, write: if false;

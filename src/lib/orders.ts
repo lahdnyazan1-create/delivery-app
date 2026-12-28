@@ -389,7 +389,7 @@ export async function requestCourierForOrder(
   }
 }
 
-function extractErrorMessage(error: unknown, fallback: string): string {
+export function extractErrorMessage(error: unknown, fallback: string): string {
   if (error && typeof error === "object") {
     const code = (error as { code?: unknown }).code;
     if (
