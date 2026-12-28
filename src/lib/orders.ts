@@ -589,6 +589,36 @@ const commissionMigrationFn = httpsCallable<
   CommissionMigrationState
 >(functionsRegional, "migrateRestaurantCommissions");
 
+const editOrderFn = httpsCallable<
+  {
+    orderId: string;
+    deliveryAddressDetails?: string;
+    orderNotes?: string;
+    scheduledFor?: number | null;
+    reason?: string;
+  },
+  { ok: boolean; changed: boolean; changes: string[]; message: string }
+>(functionsRegional, "editOrder");
+
+/**
+ * ✅ تعديل طلب بعد إنشائه — العنوان/الملاحظات/الجدولة فقط، وبحدود الخادم.
+ *    تغيير البنود أو المنطقة يحتاج إلغاء وإعادة طلب (حماية للأسعار والعمولة).
+ */
+export async function editOrder(payload: {
+  orderId: string;
+  deliveryAddressDetails?: string;
+  orderNotes?: string;
+  scheduledFor?: number | null;
+  reason?: string;
+}): Promise<{ ok: true; changed: boolean; message: string } | { ok: false; message: string }> {
+  try {
+    const res = await editOrderFn(payload);
+    return { ok: true, changed: res.data.changed, message: res.data.message };
+  } catch (error: unknown) {
+    return { ok: false, message: extractErrorMessage(error, "تعذّر تعديل الطلب") };
+  }
+}
+
 export async function runCommissionMigration(payload: {
   mode: CommissionMigrationMode;
   resolution?: "keepPrivate" | "keepPublic";

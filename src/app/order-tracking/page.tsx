@@ -13,13 +13,14 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones } from "lucide-react";
+import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones, PencilLine, FileText } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { OrderStageTracker } from "@/components/tracking/OrderStageTracker";
 import { RatingDialog } from "@/components/restaurant/RatingDialog";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { formatPrice } from "@/constants/currency";
+import { editOrder as editOrderApi } from "@/lib/orders";
 import type { OrderStatus } from "@/types/database";
 import {
   SUPPORT_WHATSAPP,
@@ -67,6 +68,10 @@ export default function OrderTrackingPage() {
   // ✅ نافذة التقييم بعد استلام الطلب — تفتح تلقائياً مرة واحدة عند أول
   //    وصول للحالة Delivered بلا ratedAt، ويقدر المستخدم يعود إليها بزر
   const [ratingOpen, setRatingOpen] = useState(false);
+  // ✅ تعديل الطلب بعد إنشائه (عنوان/ملاحظات/جدولة) — بحدود الخادم
+  const [editOpen, setEditOpen] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editForm, setEditForm] = useState({ address: "", notes: "", scheduledFor: "" });
   const ratingPromptShownRef = useRef<string | null>(null);
 
   // ✅ فتح نافذة التقييم تلقائياً فور تسليم الطلب (قبل أن يغادرها المستخدم)
@@ -111,6 +116,59 @@ export default function OrderTrackingPage() {
     } else {
       useToastStore.getState().error(result.message || "تعذّر الإلغاء");
     }
+  };
+
+  // ✅ فتح نافذة التعديل بقيم الطلب الحالية
+  const openEdit = () => {
+    if (!activeOrder) return;
+    const scheduled = activeOrder.scheduledFor
+      ? new Date(Number(activeOrder.scheduledFor)).toISOString().slice(0, 16)
+      : "";
+    setEditForm({
+      address: activeOrder.deliveryAddressDetails || activeOrder.deliveryAddress || "",
+      notes: (activeOrder as any).orderNotes || "",
+      scheduledFor: scheduled,
+    });
+    setEditOpen(true);
+  };
+
+  const submitEdit = async () => {
+    if (!activeOrder) return;
+    const payload: {
+      orderId: string;
+      deliveryAddressDetails?: string;
+      orderNotes?: string;
+      scheduledFor?: number | null;
+    } = { orderId: activeOrder.id };
+    const address = editForm.address.trim();
+    if (address.length >= 3 && address !== (activeOrder.deliveryAddressDetails || "")) {
+      payload.deliveryAddressDetails = address;
+    }
+    if ((editForm.notes || "").trim() !== ((activeOrder as any).orderNotes || "")) {
+      payload.orderNotes = editForm.notes.trim();
+    }
+    if (editForm.scheduledFor) {
+      const ms = new Date(editForm.scheduledFor).getTime();
+      if (Number.isFinite(ms)) payload.scheduledFor = ms;
+    }
+    if (
+      payload.deliveryAddressDetails === undefined &&
+      payload.orderNotes === undefined &&
+      payload.scheduledFor === undefined
+    ) {
+      useToastStore.getState().info("لا تغييرات للحفظ");
+      setEditOpen(false);
+      return;
+    }
+    setEditBusy(true);
+    const res = await editOrderApi(payload);
+    setEditBusy(false);
+    if (!res.ok) {
+      useToastStore.getState().error(res.message);
+      return;
+    }
+    useToastStore.getState().success(res.message);
+    setEditOpen(false);
   };
 
   // ✅ يضمن وجود اشتراك مباشر بالطلبات حتى لو المستخدم فتح هذه الصفحة
@@ -337,6 +395,23 @@ export default function OrderTrackingPage() {
             {cancelling ? "جارٍ الإلغاء…" : "إلغاء الطلب"}
           </button>
         )}
+        {/* ✅ فاتورة قابلة للطباعة من بيانات الخادم */}
+        <Link
+          href={`/invoice/${activeOrder.id}`}
+          className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground transition active:scale-95"
+        >
+          <FileText className="size-4" aria-hidden /> الفاتورة
+        </Link>
+        {/* ✅ تعديل الطلب قبل قبول المطعم — العنوان/الملاحظات/الوقت */}
+        {(activeOrder.status === "Pending" || activeOrder.status === "Scheduled") && (
+          <button
+            type="button"
+            onClick={openEdit}
+            className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground transition active:scale-95"
+          >
+            <PencilLine className="size-4" aria-hidden /> تعديل الطلب
+          </button>
+        )}
         {/* ✅ بعد الاستلام: التقييم الحقيقي — يغيب الزر بعد التقييم (ratedAt) */}
         {activeOrder.status === "Delivered" && !activeOrder.ratedAt && (
           <button
@@ -428,6 +503,67 @@ export default function OrderTrackingPage() {
         >
           <Headphones className="size-4" aria-hidden /> تواصل مع الدعم عبر واتساب
         </a>
+      )}
+
+      {editOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" role="dialog" aria-modal="true">
+          <div className="glass w-full max-w-md rounded-3xl p-5" dir="rtl">
+            <p className="text-sm font-bold">تعديل الطلب #{activeOrder.id.slice(-6)}</p>
+            <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
+              يمكن تعديل العنوان والملاحظات ووقت الجدولة قبل قبول المطعم. لتغيير الأصناف أو
+              المنطقة ألغِ الطلب وأعِد الطلب من جديد (الأسعار والعمولة تُحسب على الخادم).
+            </p>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              تفاصيل العنوان
+              <input
+                value={editForm.address}
+                onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+                placeholder="الحي، الشارع، رقم البناية، علامة مميزة"
+              />
+            </label>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              ملاحظات للمطعم
+              <textarea
+                value={editForm.notes}
+                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                rows={2}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+                placeholder="بدون بصل، حار قليل…"
+              />
+            </label>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              وقت الجدولة (اختياري)
+              <input
+                type="datetime-local"
+                value={editForm.scheduledFor}
+                onChange={(e) => setEditForm({ ...editForm, scheduledFor: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+              />
+            </label>
+
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void submitEdit()}
+                disabled={editBusy}
+                className="flex-1 rounded-2xl bg-primary py-3 text-sm font-bold text-white disabled:opacity-50"
+              >
+                {editBusy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditOpen(false)}
+                className="rounded-2xl border border-glass-border px-4 py-3 text-sm font-bold text-foreground-muted"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       <RatingDialog

@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
+import { PROVIDERS } from "@/lib/providers";
 import { DriverWallet } from "@/types/database";
 import {
   setUserRole,
@@ -209,6 +210,34 @@ export function AccessTab() {
 
   return (
     <div className="space-y-8">
+      {/* ✅ حالة مزوّدي الخدمات: ما هو مفعّل فعلاً وما يحتاج إعداداً خارجياً */}
+      <section className="glass rounded-2xl p-5">
+        <h3 className="text-sm font-bold">التكاملات والمزوّدون</h3>
+        <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
+          المبدأ: المجاني أولاً. ما يظهر «غير مفعّل» يحتاج حساباً/مفاتيح خارجية — لا يوجد
+          مزوّد مدفوع مفعّل تلقائياً ولا مفاتيح في الكود.
+        </p>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          {PROVIDERS.map((p) => (
+            <div key={`${p.kind}-${p.id}`} className="rounded-xl border border-glass-border bg-secondary p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold">{p.label}</p>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                    p.configured ? "bg-success/15 text-success" : "bg-warning/15 text-warning"
+                  }`}
+                >
+                  {p.configured ? "مفعّل" : "يحتاج إعداداً"}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] leading-5 text-foreground-muted">{p.notes}</p>
+              {p.paid && (
+                <p className="mt-1 text-[9px] font-bold text-danger">يحتاج اشتراكاً مدفوعاً</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
       <div className="grid gap-8 md:grid-cols-2">
         <div className="glass rounded-2xl p-6">
           <h2 className="mb-1 text-lg font-bold text-primary">

@@ -129,6 +129,84 @@ function orderBoardPayload(
  * ✅ إشعار مكتوب في قاعدة البيانات + Push، بمعرّف ثابت لكل حدث
  *    (orderId_status) حتى لا يتكرر عند إعادة تنفيذ الدالة.
  */
+/**
+ * ✅ Outbox: كل إشعار يُسجَّل أولاً في `notificationOutbox/{notificationId}`
+ *    (معرّف حتمي = مفتاح التكرار)، ثم يُسلَّم فوراً؛ وإن فشل التسليم يبقى
+ *    بحالة queued ليعيد العامل المجدول المحاولة. خمس محاولات ثم dead-letter.
+ *    الإشعار ليس جزءاً من المعاملة المالية، لكن ضياعه يجب أن يكون مرئياً.
+ */
+const OUTBOX_MAX_ATTEMPTS = 5;
+
+async function recordOutbox(
+  notificationId: string,
+  payload: {
+    userId: string;
+    title: string;
+    body: string;
+    type: string;
+    orderId?: string | null;
+    push?: { title: string; body: string; data?: Record<string, string> } | null;
+  },
+): Promise<boolean> {
+  try {
+    const ref = db.doc(`notificationOutbox/${notificationId}`);
+    const now = Timestamp.now();
+    await db.runTransaction(async (t) => {
+      const snap = await t.get(ref);
+      if (snap.exists) {
+        const status = snap.data()?.status;
+        if (status === "sent" || status === "dead") return;
+        t.set(
+          ref,
+          { attempts: FieldValue.increment(1), lastAttemptAt: now, updatedAt: now },
+          { merge: true },
+        );
+        return;
+      }
+      t.set(ref, {
+        eventId: notificationId,
+        userId: payload.userId,
+        title: payload.title,
+        body: payload.body,
+        type: payload.type,
+        orderId: payload.orderId || null,
+        push: payload.push || null,
+        status: "queued",
+        attempts: 1,
+        nextAttemptAt: now,
+        lastError: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    });
+    return true;
+  } catch (e) {
+    console.warn(`[outbox] فشل تسجيل ${notificationId}:`, e);
+    return false;
+  }
+}
+
+async function markOutbox(
+  notificationId: string,
+  status: "sent" | "queued" | "dead",
+  error?: unknown,
+) {
+  try {
+    const now = Timestamp.now();
+    const patch: Record<string, any> = { status, updatedAt: now };
+    if (status === "sent") patch.sentAt = now;
+    if (status === "queued") {
+      patch.nextAttemptAt = Timestamp.fromMillis(now.toMillis() + 5 * 60_000);
+    }
+    if (error) {
+      patch.lastError = String((error as any)?.message || error).slice(0, 300);
+    }
+    await db.doc(`notificationOutbox/${notificationId}`).set(patch, { merge: true });
+  } catch (e) {
+    console.warn(`[outbox] فشل تحديث حالة ${notificationId}:`, e);
+  }
+}
+
 async function notifyOnce(
   notificationId: string,
   userId: string,
@@ -141,23 +219,118 @@ async function notifyOnce(
   try {
     const ref = db.doc(`notifications/${notificationId}`);
     const snap = await ref.get();
-    if (!snap.exists) {
-      await ref.set({
-        userId,
-        title,
-        body,
-        type,
-        orderId,
-        createdAt: Timestamp.now(),
-        read: false,
-      });
-      if (push) await sendPushToUser(userId, push.title, push.body, push.data);
+    if (snap.exists) return;
+    await recordOutbox(notificationId, {
+      userId,
+      title,
+      body,
+      type,
+      orderId,
+      push: push || null,
+    });
+    await ref.set({
+      userId,
+      title,
+      body,
+      type,
+      orderId,
+      createdAt: Timestamp.now(),
+      read: false,
+    });
+    if (push) {
+      try {
+        await sendPushToUser(userId, push.title, push.body, push.data);
+        await markOutbox(notificationId, "sent");
+      } catch (pushError) {
+        await markOutbox(notificationId, "queued", pushError);
+      }
+    } else {
+      await markOutbox(notificationId, "sent");
     }
   } catch (e) {
     // الإشعار ليس جزءاً من المعاملة المالية — فشله لا يلغي العملية
     console.warn(`[notify] فشل إشعار ${notificationId}:`, e);
   }
 }
+
+/**
+ * ✅ عامل Outbox: يعيد تسليم الإشعارات التي فشل تسليمها (queued) بعد
+ *    nextAttemptAt، ويحوّلها إلى dead-letter بعد OUTBOX_MAX_ATTEMPTS حتى لا
+ *    تدور بلا نهاية. لا يعيد تسليم ما نجح (sent) ولا ما أُهمل (dead).
+ */
+export const processNotificationOutbox = onSchedule(
+  {
+    schedule: "every 5 minutes",
+    timeZone: "Asia/Hebron",
+    region: "europe-west1",
+    memory: "256MiB",
+    timeoutSeconds: 120,
+  },
+  async () => {
+    const now = Timestamp.now();
+    const snap = await db
+      .collection("notificationOutbox")
+      .where("status", "==", "queued")
+      .where("nextAttemptAt", "<=", now)
+      .orderBy("nextAttemptAt")
+      .limit(50)
+      .get();
+
+    let sent = 0;
+    let failed = 0;
+    let dead = 0;
+    for (const doc of snap.docs) {
+      const data = doc.data() || {};
+      const attempts = Number(data.attempts) || 1;
+      try {
+        // ✅ معرّف الإشعار حتمي = معرّف الـOutbox، فلا يتكرر الإشعار داخل التطبيق
+        const notifRef = db.doc(`notifications/${doc.id}`);
+        const notifSnap = await notifRef.get();
+        if (!notifSnap.exists) {
+          await notifRef.set({
+            userId: String(data.userId || ""),
+            title: String(data.title || ""),
+            body: String(data.body || ""),
+            type: String(data.type || "system"),
+            orderId: data.orderId || null,
+            createdAt: Timestamp.now(),
+            read: false,
+          });
+        }
+        // Push يُعاد فقط إن لم يُسلَّم سابقاً (markOutbox sent يمنع التكرار)
+        if (data.push && data.push.title) {
+          await sendPushToUser(
+            String(data.userId || ""),
+            String(data.push.title),
+            String(data.push.body || ""),
+            data.push.data,
+          );
+        }
+        await markOutbox(doc.id, "sent");
+        sent += 1;
+      } catch (e) {
+        if (attempts >= OUTBOX_MAX_ATTEMPTS) {
+          await markOutbox(doc.id, "dead", e);
+          dead += 1;
+        } else {
+          await db.doc(`notificationOutbox/${doc.id}`).set(
+            {
+              attempts: attempts + 1,
+              lastError: String((e as any)?.message || e).slice(0, 300),
+              nextAttemptAt: Timestamp.fromMillis(now.toMillis() + 5 * 60_000 * attempts),
+              updatedAt: now,
+            },
+            { merge: true },
+          );
+          failed += 1;
+        }
+      }
+    }
+    console.log(
+      `[outbox] sent=${sent} retry=${failed} dead=${dead} scanned=${snap.size}`,
+    );
+  },
+);
 
 // ✅ حدّ معدّل بسيط في الذاكرة لكل مستخدم/عملية — طبقة دفاع أولى ضد
 //    السبام وإغراق الدوال (لا تغني عن App Check، لكنها لا تحتاج إعداداً).
@@ -1494,6 +1667,201 @@ export const checkPromo = onCall(
       discount: evaluated.discount,
     };
   }
+);
+
+/**
+ * ✅ تعديل طلب بعد إنشائه — بحدود صارمة:
+ *    - الزبون يعدّل: تفاصيل العنوان، الملاحظات، ووقت الجدولة (قبل القبول فقط).
+ *    - المطعم/الموظف يعدّل: ملاحظات المطبخ فقط (قبل التسليم وقبل التسليم للمندوب).
+ *    - الإدارة: نفس الحقول مع تسجيل السبب.
+ *    الأسعار والبنود والمنطقة لا تُعدَّل هنا — تغييرها يعني إلغاء وإعادة طلب
+ *    (حماية للمال ولأثر العمولة).
+ *    كل تعديل يُسجَّل في `orderEdits/{editId}` مع قبل/بعد، ويُشعر الطرف الآخر.
+ */
+export const editOrder = onCall<{
+  orderId?: string;
+  deliveryAddressDetails?: string;
+  orderNotes?: string;
+  scheduledFor?: number | null;
+  reason?: string;
+}>(
+  { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 60 },
+  async (request) => {
+    const uid = request.auth?.uid;
+    if (!uid) throw new HttpsError("unauthenticated", "غير مصرح");
+    assertRateLimit(uid, "editOrder", 20, 60_000);
+    await assertDurableRateLimit(uid, "editOrder", 2, 120_000);
+
+    const orderId = typeof request.data?.orderId === "string" ? request.data.orderId : "";
+    if (!orderId) throw new HttpsError("invalid-argument", "معرّف الطلب مطلوب");
+
+    const userSnap = await db.doc(`users/${uid}`).get();
+    const userData = userSnap.data() || {};
+    const role = userData.role as string | undefined;
+    const isAdmin = isFullAdminRole(role);
+
+    const result = await db.runTransaction(async (t) => {
+      const orderRef = db.doc(`orders/${orderId}`);
+      const orderSnap = await t.get(orderRef);
+      if (!orderSnap.exists) throw new HttpsError("not-found", "الطلب غير موجود");
+      const order = orderSnap.data()!;
+      const status = String(order.status || "");
+
+      const isCustomer = order.userId === uid;
+      // ✅ قراءة المطعم قبل أي كتابة (قاعدة القراءة-قبل-الكتابة في المعاملات)
+      const restSnap = await t.get(db.doc(`restaurants/${order.restaurantId}`));
+      const restData = restSnap.data() || {};
+      let isVendor = false;
+      if (!isCustomer && (role === "vendor" || role === "staff")) {
+        isVendor =
+          role === "staff"
+            ? userData.restaurantId === order.restaurantId
+            : restData.ownerId === uid;
+      }
+      if (!isCustomer && !isVendor && !isAdmin) {
+        throw new HttpsError("permission-denied", "غير مصرح بتعديل هذا الطلب");
+      }
+
+      const now = Timestamp.now();
+      const patch: Record<string, any> = {};
+      const changes: Record<string, { before: any; after: any }> = {};
+
+      const rawAddress = request.data?.deliveryAddressDetails;
+      if (typeof rawAddress === "string") {
+        const address = rawAddress.trim();
+        if (address.length < 3 || address.length > MAX_TEXT) {
+          throw new HttpsError("invalid-argument", "تفاصيل العنوان غير صالحة");
+        }
+        if (!isAdmin && ["Accepted", "Preparing", "Ready", "Assigned", "PickedUp", "OnTheWay", "Delivered", "Cancelled", "Rejected"].includes(status)) {
+          throw new HttpsError(
+            "failed-precondition",
+            "لا يمكن تغيير العنوان بعد قبول المطعم — تواصل مع الدعم",
+          );
+        }
+        if (address !== (order.deliveryAddressDetails || "")) {
+          changes.deliveryAddressDetails = {
+            before: order.deliveryAddressDetails || "",
+            after: address,
+          };
+          patch.deliveryAddressDetails = address;
+        }
+      }
+
+      const rawNotes = request.data?.orderNotes;
+      if (typeof rawNotes === "string") {
+        const notes = rawNotes.trim().slice(0, 300);
+        if (!["Pending", "Scheduled", "Accepted", "Preparing"].includes(status) && !isAdmin) {
+          throw new HttpsError(
+            "failed-precondition",
+            "لا يمكن تعديل الملاحظات في هذه المرحلة",
+          );
+        }
+        if (notes !== (order.orderNotes || "")) {
+          changes.orderNotes = { before: order.orderNotes || "", after: notes };
+          patch.orderNotes = notes;
+        }
+      }
+
+      if (request.data && "scheduledFor" in request.data) {
+        if (!isCustomer && !isAdmin) {
+          throw new HttpsError("permission-denied", "الجدولة يعدّلها صاحب الطلب فقط");
+        }
+        const raw = request.data.scheduledFor;
+        if (raw === null) {
+          if (!["Pending", "Scheduled"].includes(status)) {
+            throw new HttpsError("failed-precondition", "لا يمكن إلغاء الجدولة الآن");
+          }
+          if (order.scheduledFor) {
+            changes.scheduledFor = { before: order.scheduledFor, after: null };
+            patch.scheduledFor = FieldValue.delete();
+            patch.status = "Pending";
+            patch.isScheduled = false;
+          }
+        } else {
+          const when = Number(raw);
+          if (!Number.isFinite(when)) {
+            throw new HttpsError("invalid-argument", "وقت الجدولة غير صالح");
+          }
+          const minLead = 20 * 60_000;
+          if (when < Date.now() + minLead) {
+            throw new HttpsError(
+              "failed-precondition",
+              "وقت الجدولة يجب أن يكون بعد 20 دقيقة على الأقل",
+            );
+          }
+          if (when > Date.now() + 7 * 24 * 60 * 60 * 1000) {
+            throw new HttpsError("failed-precondition", "أقصى جدولة أسبوع واحد");
+          }
+          if (!["Pending", "Scheduled"].includes(status)) {
+            throw new HttpsError(
+              "failed-precondition",
+              "لا يمكن تغيير الجدولة بعد قبول المطعم",
+            );
+          }
+          const before = order.scheduledFor?.toMillis?.() ?? order.scheduledFor ?? null;
+          if (before !== when) {
+            changes.scheduledFor = { before, after: when };
+            patch.scheduledFor = Timestamp.fromMillis(when);
+            patch.status = "Scheduled";
+            patch.isScheduled = true;
+          }
+        }
+      }
+
+      if (Object.keys(changes).length === 0) {
+        return { changed: false, changes: {}, order };
+      }
+
+      patch.updatedAt = now;
+      patch.editCount = FieldValue.increment(1);
+      patch.lastEditedAt = now;
+      t.update(orderRef, patch);
+
+      const editRef = db.collection("orderEdits").doc();
+      t.set(editRef, {
+        editId: editRef.id,
+        orderId,
+        userId: order.userId,
+        restaurantId: order.restaurantId || null,
+        editedBy: uid,
+        editorRole: role || null,
+        reason:
+          typeof request.data?.reason === "string"
+            ? request.data.reason.trim().slice(0, 300)
+            : null,
+        changes,
+        beforeStatus: status,
+        afterStatus: patch.status || status,
+        createdAt: now,
+      });
+
+      // ✅ إشعار الطرف الآخر — الزبون يُشعَر عند تعديل المطعم/الإدارة والعكس
+      const notifyVendor = isCustomer || isAdmin;
+      const notifRef = db.collection("notifications").doc();
+      t.set(notifRef, {
+        userId: notifyVendor ? restData.ownerId || null : order.userId,
+        restaurantId: notifyVendor ? order.restaurantId : null,
+        audience: notifyVendor ? "restaurant" : "customer",
+        title: notifyVendor ? "تعديل على طلب" : "تعديل على طلبك",
+        body: notifyVendor
+          ? `عدّل الزبون الطلب #${orderId.slice(-6)} (${Object.keys(changes).join("، ")}) — راجع التفاصيل.`
+          : `عدّلت الإدارة/المطعم طلبك #${orderId.slice(-6)} (${Object.keys(changes).join("، ")}).`,
+        type: "order_edited",
+        orderId,
+        read: false,
+        createdAt: now,
+      });
+
+      return { changed: true, changes, order };
+    });
+
+    return {
+      ok: true,
+      changed: result.changed,
+      changes: Object.keys(result.changes),
+      message: result.changed ? "تم حفظ التعديل وإشعار الطرف الآخر" : "لا تغييرات للحفظ",
+    };
+  },
 );
 
 /**

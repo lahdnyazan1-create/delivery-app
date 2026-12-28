@@ -284,6 +284,20 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ✅ سجل تعديلات الطلبات — صاحب الطلب/المطعم/الإدارة يقرأ، والدوال تكتب
+    match /orderEdits/{editId} {
+      allow read: if isAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (isSignedIn() && isRestaurantOwner(resource.data.restaurantId));
+      allow write: if false;
+    }
+
+    // ✅ صندوق الإشعارات (Outbox) — داخلي فقط، يُقرأ من الإدارة للمتابعة
+    match /notificationOutbox/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
     // ✅ نزاعات المستحقات — المالية تقرأ، والكتابة عبر Cloud Functions فقط
     match /payableDisputes/{entryId} {
       allow read: if isFinance();
