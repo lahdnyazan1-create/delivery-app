@@ -18,6 +18,20 @@
   `idempotencyKeys`, المحافظ: `false` للعميل (Admin SDK فقط).
 - `users` self-update بقائمة `hasOnly`، والعناوين بقائمة حقول محددة.
 - `restaurantSettings` خاصة بالعمولة؛ `restaurants` عامة بلا عمولة بعد الترحيل.
+
+## مسارات قراءة العمولة (تدقيق الأدوار)
+| المسار | من يقرأ | لماذا |
+| --- | --- | --- |
+| `getCommission` (callable) | admin/finance/owner/staff لصاحب المطعم فقط | شاشة المطعم/المالية |
+| `restaurantSettings/{id}` (rules) | `isFinance()` أو مالك المطعم | إعدادات العمولة |
+| `financials/{orderId}` | admin/finance + صاحب المطعم | كشف الطلب |
+| `ledger/{id}` | admin/finance + صاحب المطعم + المندوب المعني | تدقيق مالي |
+| `restaurants/{id}` | الجميع (عام) | **لا يحتوي العمولة** بعد الترحيل |
+| `commissionMigrationRecords` | admin فقط (قراءة) | متابعة الترحيل |
+| `promoRedemptions` | finance/admin فقط | تدقيق الخصومات |
+
+الواجهة لا تقرأ العمولة من المستند العام إطلاقاً؛ عند غياب المستند الخاص تعرض
+«غير محددة» بدل افتراض صفر (منعاً لعرض رقم مالي خاطئ للمطعم).
 - `ratings` قراءة خام للأدمن فقط؛ العام يمر عبر `getRestaurantRatings` باسم أول.
 - لا حذف للطلبات؛ الإلغاء حالة.
 

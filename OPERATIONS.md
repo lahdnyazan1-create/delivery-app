@@ -89,7 +89,10 @@ gcloud firestore import gs://BUCKET/daghri-backups/YYYY-MM-DD
 - التصدير يمنع تقديمها كنهائية. أعد البناء من «إعادة بناء النطاق» بتحديد
   التاريخ (يُعاد بناؤه من الطلبات المسلَّمة حسب `deliveredAt`).
 - إن تكرر الفشل: تحقق من الفهارس `orders(status, deliveredAt)` ووجود قفل معلّق
-  في `reportLocks/{date}` (ينتهي تلقائياً بعد 3 دقائق).
+  في `reportLocks/{dateKey}` بقفل موقّع (`lockToken`) و`heartbeatAt`، ومدة صلاحية
+  120 ثانية تُجدَّد تلقائياً أثناء البناء (نبضتان بعد القراءتين الكبيرتين)، فيغطي
+  قفل واحد ميزانية 240 ثانية للبناء. تحرير القفل يتحقق من الملكية، والقفل المنتهي
+  لا يُحذف اعتباطاً بل يُستبدل بعد انتهاء `expireAt`.
 
 ## Runbook: حذف حساب معلّق
 1. راجع `accountDeletions/{uidHash}` (`status`/`phase`/`lastError`).
@@ -102,7 +105,9 @@ gcloud firestore import gs://BUCKET/daghri-backups/YYYY-MM-DD
 | المجموعة | الحقل | المدة |
 |---|---|---|
 | `idempotencyKeys` | `expireAt` | 24 ساعة |
-| `reportLocks` | `expireAt` | 3 دقائق |
+| `reportLocks` | `expireAt` | دقيقتان (يُجدَّد بالنبض أثناء البناء) |
+| `promoRedemptions` | `finalizedAt` | لا TTL (سجل تدقيق مالي؛ يُؤرشف فقط) |
+| `commissionMigrationRecords` | — | لا TTL (سجل ترحيل دائم) |
 | `rateLimits` | `expireAt` | نافذتان (≤ ساعة) |
 
 ## فهارس جديدة (تحتاج نشراً)

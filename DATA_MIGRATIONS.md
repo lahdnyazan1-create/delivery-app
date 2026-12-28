@@ -47,7 +47,9 @@
   لطلب مختلف تُرفض (`already-exists`) بدل إرجاع طلب قديم.
 
 ## 3.b أقفال وحدود جديدة تحتاج TTL (اختياري لكن موصى به)
-- `reportLocks/{dateKey}` → `expireAt` (3 دقائق): أقفال بناء التقارير.
+- `reportLocks/{dateKey}` → `expireAt` (دقيقتان، تُجدَّد بالنبض): أقفال بناء التقارير.
+- `commissionMigrationRecords/{restaurantId}`: حالة كل مطعم على حدة (لا TTL).
+- `promoRedemptions/{orderId}`: حجز/تحرير/استهلاك كود الخصم (لا TTL — تدقيق).
 - `rateLimits/{action_uid_windowStart}` → `expireAt` (نافذتان): عدّادات الحدّ
   المعدّل الدائم للعمليات الحساسة. كلاهما غير مقروء من العميل.
 
