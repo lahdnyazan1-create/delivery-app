@@ -190,6 +190,23 @@ export function OrdersTab() {
                     {new Date(order.scheduledFor).toLocaleString("ar-EG")}
                   </p>
                 )}
+                {/* ✅ مخاطر الجدولة: تُحسب خادمياً ولا تمنع الطلب — للمراجعة فقط */}
+                {(order.riskScore ?? 0) >= 30 && (
+                  <p
+                    className="rounded-lg bg-danger/10 px-2 py-1 text-[11px] font-bold text-danger"
+                    title={(order.riskFlags || []).join(" · ")}
+                  >
+                    ⚠️ مخاطر {order.riskScore} — {(order.riskFlags || [])[0] || "يحتاج مراجعة"}
+                    {(order.riskFlags || []).length > 1
+                      ? ` (+${(order.riskFlags || []).length - 1})`
+                      : ""}
+                  </p>
+                )}
+                {(order.editCount ?? 0) > 0 && (
+                  <p className="text-[11px] text-foreground-muted">
+                    عُدّل {order.editCount} مرة بعد الإنشاء
+                  </p>
+                )}
                 {/* ✅ اسم المندوب بدل UID الخام — القائمة محملة في نفس التبويب */}
                 <p>
                   <span className="text-foreground-muted">

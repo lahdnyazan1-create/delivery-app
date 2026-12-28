@@ -109,11 +109,31 @@ gcloud firestore import gs://BUCKET/daghri-backups/YYYY-MM-DD
 | `promoRedemptions` | `finalizedAt` | لا TTL (سجل تدقيق مالي؛ يُؤرشف فقط) |
 | `commissionMigrationRecords` | — | لا TTL (سجل ترحيل دائم) |
 | `rateLimits` | `expireAt` | نافذتان (≤ ساعة) |
+| `notificationOutbox` | — | لا TTL للـdead (مراجعة)، ويمكن TTL على `sentAt` بعد 30 يوماً |
+| `payableDisputes` | — | لا TTL (سجل مالي) |
+| `orderEdits` | — | لا TTL (سجل تعديلات الطلبات) |
+
+## مراقبة الـOutbox (جديد)
+1. `notificationOutbox` بحالة `queued` أقدم من 30 دقيقة = مشكلة Push.
+2. `status == "dead"` يعني فشل 5 محاولات — أعد التسليم يدوياً بعد الإصلاح:
+   `status="queued", attempts=0, nextAttemptAt=now`.
+3. العامل المجدول: `processNotificationOutbox` كل 5 دقائق (50 حدثاً/دورة).
+4. لا يوجد إشعار «ناجح» بلا `sentAt` — أي سجل بلا `sentAt` لم يُسلَّم.
 
 ## فهارس جديدة (تحتاج نشراً)
+- `ledger(partyKind ASC, partyId ASC, createdAt DESC)` + `(restaurantId,createdAt)` +
+  `(courierId,createdAt)` — كشوف الحساب.
+- `notificationOutbox(status ASC, nextAttemptAt ASC)` — عامل الـOutbox.
 - `orders(userId ASC, status ASC)` — منع حذف حساب له طلب نشط.
 - `supportTickets(userId ASC, createdAt DESC)` — صفحات تذاكر المستخدم.
 - تأكد من وجود `orders(status ASC, deliveredAt ASC)` لتقارير المال.
+
+## دوال جديدة تحتاج نشراً
+`getPartyStatement`, `postLedgerCorrection`, `setPayableDispute`, `editOrder`,
+`processNotificationOutbox` (scheduled)، إضافة إلى نسخ `updateOrderStatus`
+و`migrateRestaurantCommissions` المحدّثة من هذا الفرع.
+الأمر: `firebase deploy --only functions,firestore:rules,firestore:indexes,storage` —
+**لم يُنفَّذ من هذه الجلسة** (ممنوع النشر حسب تعليمات المشروع).
 
 ## مراقبة مقترحة (بلا تكلفة)
 - تنبيه على `dailyReport` عندما يُسجّل «تقرير غير مكتمل».

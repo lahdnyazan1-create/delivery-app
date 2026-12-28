@@ -407,6 +407,123 @@ function isValidCoordinate(lat: number | null | undefined, lng: number | null | 
   return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
 }
 
+/**
+ * ✅ تقييم مخاطر الطلبات المجدولة — **لا حظر تلقائي**:
+ *    نحسب درجة مخاطر ونرفقها بالطلب + ننبّه الإدارة عند تجاوز الحد.
+ *    الحدود قابلة للضبط من `platformSettings/risk` (admin) بلا إعادة نشر:
+ *      { scheduledMaxPerDay, cancelLookbackDays, cancelMax, newAccountMinutes,
+ *        longScheduleDays, notifyAtScore }
+ *    كل الإشارات قابلة للتفسير ومكتوبة نصاً، ولا تُغيّر السعر ولا تُلغي الطلب.
+ */
+interface RiskAssessment {
+  score: number;
+  flags: string[];
+  level: "low" | "medium" | "high";
+}
+
+async function assessScheduledOrderRisk(
+  uid: string,
+  userCreatedAt: unknown,
+  scheduledMs: number | null,
+): Promise<RiskAssessment | null> {
+  if (!scheduledMs) return null;
+  let cfg: Record<string, any> = {};
+  try {
+    const snap = await db.doc("platformSettings/risk").get();
+    cfg = snap.data() || {};
+  } catch {
+    cfg = {};
+  }
+  const maxPerDay = Math.max(1, Number(cfg.scheduledMaxPerDay) || 4);
+  const lookbackDays = Math.min(30, Math.max(1, Number(cfg.cancelLookbackDays) || 7));
+  const cancelMax = Math.max(1, Number(cfg.cancelMax) || 3);
+  const newAccountMinutes = Math.max(0, Number(cfg.newAccountMinutes) || 60);
+  const longScheduleDays = Math.max(1, Number(cfg.longScheduleDays) || 3);
+  const notifyAt = Math.min(100, Math.max(10, Number(cfg.notifyAtScore) || 60));
+
+  const flags: string[] = [];
+  let score = 0;
+
+  // (1) عدد الطلبات المجدولة في نفس اليوم (24 ساعة حول الموعد)
+  try {
+    const dayStart = Timestamp.fromMillis(scheduledMs - 12 * 60 * 60_000);
+    const dayEnd = Timestamp.fromMillis(scheduledMs + 12 * 60 * 60_000);
+    const snap = await db
+      .collection("orders")
+      .where("userId", "==", uid)
+      .where("scheduledFor", ">=", dayStart)
+      .where("scheduledFor", "<=", dayEnd)
+      .limit(maxPerDay + 1)
+      .get();
+    if (snap.size >= maxPerDay) {
+      score += 40;
+      flags.push(`عدد الطلبات المجدولة في نفس اليوم بلغ ${snap.size} (الحد ${maxPerDay})`);
+    }
+  } catch (e) {
+    console.warn("[risk] تعذّر عدّ الطلبات المجدولة:", e);
+  }
+
+  // (2) إلغاءات سابقة للطلبات المجدولة
+  try {
+    const since = Timestamp.fromMillis(Date.now() - lookbackDays * 24 * 60 * 60_000);
+    const snap = await db
+      .collection("orders")
+      .where("userId", "==", uid)
+      .where("status", "==", "Cancelled")
+      .where("createdAt", ">=", since)
+      .limit(50)
+      .get();
+    const cancelledScheduled = snap.docs.filter(
+      (d) => d.data()?.scheduledFor !== null && d.data()?.scheduledFor !== undefined,
+    ).length;
+    if (cancelledScheduled >= cancelMax) {
+      score += 30;
+      flags.push(
+        `${cancelledScheduled} طلباً مجدولاً ملغى خلال ${lookbackDays} يوماً (الحد ${cancelMax})`,
+      );
+    }
+  } catch (e) {
+    console.warn("[risk] تعذّر عدّ الإلغاءات:", e);
+  }
+
+  // (3) حساب جديد + جدولة بعيدة
+  try {
+    const seconds = (userCreatedAt as any)?.seconds;
+    const createdMs: number | null =
+      (userCreatedAt as any)?.toMillis?.() ??
+      (typeof seconds === "number" ? seconds * 1000 : null);
+    if (createdMs && Date.now() - createdMs < newAccountMinutes * 60_000) {
+      score += 15;
+      flags.push("حساب جديد جداً");
+    }
+  } catch {
+    /* تجاهل */
+  }
+  if (scheduledMs - Date.now() > longScheduleDays * 24 * 60 * 60_000) {
+    score += 15;
+    flags.push(`جدولة بعيدة (أكثر من ${longScheduleDays} أيام)`);
+  }
+
+  const level: RiskAssessment["level"] = score >= 60 ? "high" : score >= 30 ? "medium" : "low";
+  // تنبيه الإدارة مرة واحدة لكل طلب مرتفع — بلا حظر ولا إلغاء
+  if (score >= notifyAt) {
+    try {
+      await db.collection("notifications").add({
+        userId: null,
+        audience: "admins",
+        title: "طلب مجدول يحتاج مراجعة",
+        body: `درجة مخاطر ${score}: ${flags.join(" · ").slice(0, 200)}`,
+        type: "scheduled_risk",
+        read: false,
+        createdAt: Timestamp.now(),
+      });
+    } catch (e) {
+      console.warn("[risk] فشل تنبيه الإدارة:", e);
+    }
+  }
+  return { score, flags, level };
+}
+
 export const placeOrder = onCall<PlaceOrderInput>(
   { ...appCheckOpts, region: "europe-west1", memory: "256MiB", timeoutSeconds: 30 },
   async (request) => {
@@ -473,6 +590,23 @@ export const placeOrder = onCall<PlaceOrderInput>(
     const normalizedLng = isValidCoordinate(customerLat, customerLng)
       ? Math.round(Number(customerLng) * 1e6) / 1e6
       : null;
+    // ✅ تقييم مخاطر الجدولة (بلا حظر): يُرفق بالطلب لمراجعة الإدارة
+    //    نقرأ الملف هنا (خارج المعاملة) لأن المعاملة لا تسمح بالاستعلامات.
+    let riskUserCreatedAt: unknown = null;
+    if (scheduledMs) {
+      try {
+        const riskUserSnap = await db.doc(`users/${uid}`).get();
+        riskUserCreatedAt = riskUserSnap.data()?.createdAt ?? null;
+      } catch {
+        riskUserCreatedAt = null;
+      }
+    }
+    const riskAssessment = await assessScheduledOrderRisk(
+      uid,
+      riskUserCreatedAt,
+      scheduledMs,
+    );
+
     const requestFingerprint = operationFingerprint({
       type: "place_order",
       uid,
@@ -753,6 +887,10 @@ export const placeOrder = onCall<PlaceOrderInput>(
         customerLng: isValidCoordinate(customerLat, customerLng) ? customerLng : null, // ✅ إحداثيات GPS
         preferredCourierId, // ✅ الشوفير المفضل عبر كود الدعوة
         // ✅ الطلب المجدول لا يبدأ دعوة المندوب قبل تحريره للمطبخ
+        // ✅ درجة مخاطر الطلب المجدول (لا تُغيّر السعر ولا تُلغي الطلب)
+        riskScore: riskAssessment?.score ?? 0,
+        riskFlags: riskAssessment?.flags ?? [],
+        riskLevel: riskAssessment?.level ?? null,
         courierInviteStatus: preferredCourierId && !scheduledMs ? "pending" : null,
         courierInviteExpiresAt: preferredCourierId && !scheduledMs ? new Timestamp(now.seconds + 300, 0) : null,
       };

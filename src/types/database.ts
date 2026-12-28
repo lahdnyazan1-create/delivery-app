@@ -338,6 +338,12 @@ export interface Order {
   courierInviteExpiresAt?: number | { toMillis: () => number } | null;
   /** ✅ التقييم بعد التسليم — يكتبها rateOrder Cloud Function فقط */
   ratedAt?: number | null;
+  /** ✅ درجة مخاطر الطلب المجدول (0–100) — تُحسب خادمياً ولا تمنع الطلب */
+  riskScore?: number;
+  riskLevel?: "low" | "medium" | "high" | null;
+  riskFlags?: string[];
+  /** ✅ عدد مرات تعديل الطلب بعد إنشائه (editOrder) */
+  editCount?: number;
   ratingStars?: number | null;
 }
 
