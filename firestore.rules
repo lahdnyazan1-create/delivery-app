@@ -272,6 +272,18 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // ✅ سجلات ترحيل العمولات لكل مطعم — الإدارة تقرأ، الدوال تكتب فقط
+    match /commissionMigrationRecords/{recordId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ✅ سجل استرداد أكواد الخصم (تدقيق مالي) — المالية/الإدارة تقرأ، الدوال تكتب
+    match /promoRedemptions/{orderId} {
+      allow read: if isFinance();
+      allow write: if false;
+    }
+
     // ✅ أقفال بناء التقارير — لا وصول من العميل إطلاقاً
     match /reportLocks/{dateKey} {
       allow read, write: if false;

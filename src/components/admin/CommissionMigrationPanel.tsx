@@ -24,6 +24,7 @@ const PHASE_LABELS: Record<CommissionMigrationState["phase"], string> = {
   moving: "جارٍ نقل العمولات",
   moved: "اكتمل النقل — بانتظار التنظيف/التحقق",
   cleaning: "جارٍ حذف الحقل العام",
+  restoring: "جارٍ استرجاع الحقل العام",
   completed: "مكتمل ومتحقق منه",
 };
 
@@ -154,12 +155,40 @@ export function CommissionMigrationPanel() {
     setState(res.state);
   };
 
+  /** ✅ استرجاع الحقل العام لمطعم واحد أو لكل من فشل تنظيفه — بلا تعديل العمولة الخاصة */
+  const restore = async () => {
+    const ok = await useToastStore.getState().confirm({
+      title: "استرجاع الحقل العام؟",
+      message:
+        "يعيد كتابة commissionPercent العام في مستند المطعم من القيمة الخاصة المسجّلة (لمن فشل تنظيفه فقط، أو للجميع بعد الاكتمال) ويعلّم السجل cleanup_failed. لا يغيّر قيمة العمولة نفسها.",
+      confirmText: "استرجاع",
+    });
+    if (!ok) return;
+    setBusy("restore");
+    setError(null);
+    const res = await runCommissionMigration({ mode: "restore", pageSize: 100 });
+    setBusy(null);
+    if (!res.ok) {
+      setError(res.message);
+      useToastStore.getState().error(res.message);
+      return;
+    }
+    applyResult(res.state);
+    useToastStore.getState().success(
+      `تم استرجاع ${res.state.pageRestored ?? 0} حقلاً عاماً — أعد التحقق النهائي بعد المعالجة`,
+    );
+  };
+
   const phase = state?.phase ?? "idle";
   const previewDone = phase === "previewed";
   const conflicts = state?.conflicts ?? 0;
   const invalid = state?.invalid ?? 0;
   const resolutionSaved = Boolean(state?.resolution);
   const cleanedEverything = (state?.needsCleanup ?? 0) === 0 && phase === "moved";
+  const records = state?.records ?? null;
+  const verification = state?.verification ?? null;
+  const canRestore =
+    phase === "completed" || (records?.cleanup_failed ?? 0) > 0;
   const issues = [...(state?.issues ?? [])];
   const errors = state?.errors ?? [];
 
@@ -223,6 +252,43 @@ export function CommissionMigrationPanel() {
         ))}
       </div>
 
+      {records && (
+        <div className="mt-3">
+          <p className="mb-2 text-[10px] font-bold text-foreground-muted">
+            حالة السجلات لكل مطعم (لا يُعلن الاكتمال إلا عندما تصبح كل السجلات completed)
+          </p>
+          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+            {[
+              ["بانتظار المعالجة", records.pending, "text-foreground-muted"],
+              ["منقولة", records.moved, "text-primary"],
+              ["تعارض", records.conflict, "text-warning"],
+              ["غير صالحة", records.invalid, "text-danger"],
+              ["فشل تنظيف", records.cleanup_failed, "text-danger"],
+              ["متحققة", records.verified, "text-success"],
+              ["مكتملة", records.completed, "text-success"],
+            ].map(([label, value, cls]) => (
+              <div key={String(label)} className="rounded-lg bg-secondary px-2 py-1.5">
+                <p className="text-[9px] font-bold text-foreground-muted">{label}</p>
+                <p className={`mt-0.5 text-sm font-extrabold ${cls}`}>{Number(value) || 0}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {verification && (
+        <div
+          className={`mt-3 rounded-xl px-3 py-2 text-[11px] font-bold ${
+            verification.canComplete ? "bg-success/10 text-success" : "bg-warning/10 text-warning"
+          }`}
+        >
+          آخر تحقق ({new Date(verification.at).toLocaleString("ar-EG")}): {verification.totalRestaurants} مطعماً ·{" "}
+          {verification.publicFieldsRemaining} حقلاً عاماً متبقياً · {verification.completedRecords} سجلاً مكتملاً ·{" "}
+          {verification.mismatches} حالة عدم تطابق
+          {verification.canComplete ? " — يمكن إقفال الترحيل" : " — لا يمكن الإقفال قبل تصفيرها"}
+        </div>
+      )}
+
       {busy && (
         <div className="mt-3 flex items-center gap-2 rounded-xl bg-primary/10 px-3 py-2 text-[11px] font-bold text-primary">
           <Loader2 className="size-4 animate-spin" />
@@ -276,6 +342,19 @@ export function CommissionMigrationPanel() {
           title="فحص كامل قبل إعلان الاكتمال"
         >
           <CheckCircle2 className="size-3.5" /> تحقق نهائي
+        </button>
+        <button
+          type="button"
+          onClick={() => void restore()}
+          disabled={busy !== null || !canRestore}
+          className="rounded-lg border border-warning/50 px-2.5 py-1.5 text-[10px] font-bold text-warning disabled:opacity-40"
+          title={
+            canRestore
+              ? "إعادة الحقل العام لمن فشل تنظيفه (لا يغيّر قيمة العمولة)"
+              : "متاح بعد الاكتمال أو عند وجود سجلات فشل تنظيف"
+          }
+        >
+          استرجاع الحقل العام
         </button>
         <button
           type="button"

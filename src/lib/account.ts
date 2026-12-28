@@ -30,6 +30,7 @@ export interface AccountDeletionResult {
   counts?: {
     orders: number;
     supportTickets: number;
+    supportMessages: number;
     addresses: number;
     notifications: number;
     ratings: number;

@@ -381,8 +381,9 @@ function PromoCard({
             {promo.zoneIds?.length ? ` · ${promo.zoneIds.length} منطقة` : ""}
           </p>
           <p className="mt-1 text-[10px] text-foreground-muted">
-            استُخدم {Number(promo.usageCount) || promo.usedBy?.length || 0} مرة · إجمالي الخصم
-            الممنوح {Number(promo.totalDiscount) || 0}
+            استُخدم {Number(promo.usageCount) || 0} مرة (نشط) · محجوز{" "}
+            {Number(promo.reservedCount) || 0} · مستهلك {Number(promo.consumedCount) || 0} · إجمالي
+            الخصم الممنوح {Number(promo.totalDiscount) || 0}
           </p>
         </div>
         <div className="flex items-center gap-2">

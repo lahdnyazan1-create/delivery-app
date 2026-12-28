@@ -484,6 +484,7 @@ export type CommissionMigrationMode =
   | "resolve"
   | "cleanup"
   | "verify"
+  | "restore"
   | "reset";
 
 export type CommissionMigrationPhase =
@@ -493,7 +494,37 @@ export type CommissionMigrationPhase =
   | "moving"
   | "moved"
   | "cleaning"
+  | "restoring"
   | "completed";
+
+/** ✅ حالة كل مطعم على حدة — لا يُعتبر completed بلا إثبات */
+export type CommissionRecordState =
+  | "pending"
+  | "moved"
+  | "conflict"
+  | "invalid"
+  | "verified"
+  | "cleanup_failed"
+  | "completed";
+
+export interface CommissionRecordCounts {
+  pending: number;
+  moved: number;
+  conflict: number;
+  invalid: number;
+  verified: number;
+  cleanup_failed: number;
+  completed: number;
+}
+
+export interface CommissionVerification {
+  at: number;
+  totalRestaurants: number;
+  publicFieldsRemaining: number;
+  completedRecords: number;
+  mismatches: number;
+  canComplete: boolean;
+}
 
 export interface CommissionMigrationIssue {
   restaurantId: string;
@@ -521,6 +552,9 @@ export interface CommissionMigrationState {
   moveProcessed: number;
   cleanupProcessed: number;
   resolution: "keepPrivate" | "keepPublic" | null;
+  records?: CommissionRecordCounts;
+  verification?: CommissionVerification | null;
+  restored?: number;
   previewToken: string | null;
   previewAt: number | null;
   startedAt: number | null;
@@ -536,6 +570,11 @@ export interface CommissionMigrationState {
   pageProcessed?: number;
   pageMoved?: number;
   pageCleaned?: number;
+  pageVerified?: number;
+  pageVerifyFailed?: number;
+  pageConflicts?: number;
+  pageFailed?: number;
+  pageRestored?: number;
   pageErrors?: CommissionMigrationIssue[];
 }
 

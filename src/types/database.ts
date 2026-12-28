@@ -368,6 +368,9 @@ export interface PromoCode {
   /** عدّادات استخدام تُحدَّث خادمياً مع كل طلب */
   usageCount?: number;
   totalDiscount?: number;
+  /** محجوز (طلبات لم تُحسم) ومستهلك (طلبات مسلَّمة) — مصدر تقارير الاستخدام */
+  reservedCount?: number;
+  consumedCount?: number;
   usedBy?: string[];
   /** اختياري — Timestamp بداية/انتهاء صلاحية الكود */
   startsAt?: unknown;

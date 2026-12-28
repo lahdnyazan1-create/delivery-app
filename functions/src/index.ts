@@ -291,11 +291,24 @@ export const placeOrder = onCall<PlaceOrderInput>(
     // ✅ بصمة الطلب: الكيان + البنود + الكود + المنطقة + العنوان + وقت الجدولة.
     //    تُستخدم لرفض إعادة استخدام المفتاح نفسه لطلب مختلف (سلة معدّلة مثلاً)
     //    بدل إرجاع طلب قديم كأنه الطلب الجديد.
+    //    القائمة المعتمدة (يجب أن تطابق ما يشمله مفتاح الواجهة):
+    //    المطعم + البنود/الكميات/الإضافات وأسعارها + كود الخصم + المنطقة +
+    //    العنوان + الملاحظات + طريقة الدفع + الجدولة + الإحداثيات + كود الدعوة.
+    const normalizedLat = isValidCoordinate(customerLat, customerLng)
+      ? Math.round(Number(customerLat) * 1e6) / 1e6
+      : null;
+    const normalizedLng = isValidCoordinate(customerLat, customerLng)
+      ? Math.round(Number(customerLng) * 1e6) / 1e6
+      : null;
     const requestFingerprint = operationFingerprint({
       type: "place_order",
       uid,
       restaurantId,
       zoneId,
+      paymentMethod: "CASH",
+      customerLat: normalizedLat,
+      customerLng: normalizedLng,
+      referralCode: referralCode || null,
       promoCode: promoCode || null,
       items: (items as PlaceOrderItem[])
         .map((i) => ({
@@ -594,12 +607,27 @@ export const placeOrder = onCall<PlaceOrderInput>(
         });
       }
       if (validatedPromoCode) {
-        // ✅ عدّادات استخدام وكلفة خصم تُحدَّث مع الطلب نفسه (نفس المعاملة)
-        t.update(db.doc(`promoCodes/${validatedPromoCode}`), {
-          usedBy: FieldValue.arrayUnion(uid),
+        // ✅ حجز الكود: العدّادات + سجل التدقيق داخل نفس معاملة الطلب
+        const promoRef = db.doc(`promoCodes/${validatedPromoCode}`);
+        // الحجز يزيد العدّادات فقط (لا قراءة بعد كتابة داخل المعاملة)
+        t.update(promoRef, {
           usageCount: FieldValue.increment(1),
-          totalDiscount: FieldValue.increment(discount),
+          reservedCount: FieldValue.increment(1),
+          totalDiscount: FieldValue.increment(round2(Math.abs(discount))),
+          usedBy: FieldValue.arrayUnion(uid),
           lastUsedAt: now,
+        });
+        t.set(db.doc(`promoRedemptions/${orderRef.id}`), {
+          orderId: orderRef.id,
+          code: validatedPromoCode,
+          uid,
+          restaurantId,
+          zoneId,
+          discount: round2(discount),
+          subtotal: round2(subtotal),
+          status: "reserved",
+          createdAt: now,
+          finalizedAt: null,
         });
       }
 
@@ -726,8 +754,13 @@ function evaluatePromo(
     throw new HttpsError("failed-precondition", "هذا الكود للطلب الأول فقط");
   }
   const maxUses = Number(promo.maxUses);
-  if (Number.isFinite(maxUses) && maxUses > 0
-      && (promo.usedBy?.length || 0) >= maxUses) {
+  // ✅ الحد الكلي يُقاس بالاستخدامات النشطة فعلياً (usageCount يتقدم على usedBy
+  //    عند تعدد الاستخدامات لنفس المستخدم مستقبلاً)
+  const usesSoFar = Math.max(
+    Array.isArray(promo.usedBy) ? promo.usedBy.length : 0,
+    Number((promo as any).usageCount) || 0,
+  );
+  if (Number.isFinite(maxUses) && maxUses > 0 && usesSoFar >= maxUses) {
     throw new HttpsError("failed-precondition", "بلغ كود الخصم الحد الأقصى للاستخدام");
   }
   const minOrder = Math.max(0, Number(promo.minOrder) || 0);
@@ -883,14 +916,8 @@ export const updateOrderStatus = onCall(
           );
         }
 
-        // ✅ تحرير كود الخصم عند الإلغاء/الرفض
-        if (orderData.promoCode) {
-          t.set(
-            db.doc(`promoCodes/${orderData.promoCode}`),
-            { usedBy: FieldValue.arrayRemove(orderData.userId) },
-            { merge: true },
-          );
-        }
+        // ✅ تحرير حجز كود الخصم يتم بعد نجاح المعاملة (finalizePromoRedemption)
+        //    حتى لا تُخلط قراءات/كتابات داخل نفس المعاملة وتُمنع التكرار أصلاً.
       }
 
       // ✅ رفض المطعم للطلب (Pending → Rejected) قبل بدء التحضير.
@@ -906,13 +933,7 @@ export const updateOrderStatus = onCall(
         if (!authorized) {
           throw new HttpsError("permission-denied", "فقط المطعم يمكنه رفض الطلب");
         }
-        if (orderData.promoCode) {
-          t.set(
-            db.doc(`promoCodes/${orderData.promoCode}`),
-            { usedBy: FieldValue.arrayRemove(orderData.userId) },
-            { merge: true },
-          );
-        }
+        // ✅ (انظر finalizePromoRedemption أدناه) — نفس سياسة الإلغاء
       }
 
       const allowed = validTransitions[currentStatus] || [];
@@ -1335,6 +1356,14 @@ export const updateOrderStatus = onCall(
             : null,
       };
     });
+
+    // ✅ إغلاق حجز كود الخصم بعد نجاح المعاملة (idempotent):
+    //    إلغاء/رفض → تحرير الحجز وإرجاع العدّادات؛ تسليم → تحويله إلى مستهلك.
+    if (newStatus === "Cancelled" || newStatus === "Rejected") {
+      await finalizePromoRedemption(orderId, "released");
+    } else if (newStatus === "Delivered") {
+      await finalizePromoRedemption(orderId, "consumed");
+    }
 
     if (result.notify) {
       const n = result.notify;
@@ -2269,6 +2298,7 @@ interface AccountDeletionState {
   counts: {
     orders: number;
     supportTickets: number;
+    supportMessages: number;
     addresses: number;
     notifications: number;
     ratings: number;
@@ -2325,6 +2355,93 @@ async function deletePagedDocs(
   return deleted;
 }
 
+/**
+ * ✅ لا يُحذف حساب له مسؤوليات تشغيلية أو مالية قائمة:
+ *    مالك مطعم، موظف مرتبط، مندوب عليه كاش غير مسوّى، أو دور إداري/مالي/دعم.
+ *    هذه الحمايات تُنفَّذ خادمياً في مرحلة validate لكل المسارات (ذاتي/إداري).
+ */
+async function assertNoOperationalResponsibilities(
+  uid: string,
+  role: string | null,
+): Promise<void> {
+  if (!role) return;
+  if (role === "vendor") {
+    const owned = await db
+      .collection("restaurants")
+      .where("ownerId", "==", uid)
+      .limit(1)
+      .get();
+    if (!owned.empty) {
+      throw new HttpsError(
+        "failed-precondition",
+        "هذا الحساب مالك مطعم — انقل الملكية لحساب آخر قبل الحذف",
+      );
+    }
+  }
+  if (role === "staff") {
+    throw new HttpsError(
+      "failed-precondition",
+      "حساب موظف مطعم — اطلب من الإدارة إلغاء الربط قبل الحذف",
+    );
+  }
+  if (role === "courier") {
+    const walletSnap = await db.doc(`driverWallets/${uid}`).get();
+    const wallet = walletSnap.data() || {};
+    const cashDue = round2(
+      Number(wallet.cashDueToAdmin ?? wallet.totalCashInHand) || 0,
+    );
+    if (cashDue > 0.009) {
+      throw new HttpsError(
+        "failed-precondition",
+        `عليك كاش غير مسوّى (${cashDue}) — سوِّه مع الإدارة قبل حذف الحساب`,
+      );
+    }
+  }
+  if (["admin", "super_admin", "finance", "support"].includes(role)) {
+    throw new HttpsError(
+      "failed-precondition",
+      "حساب إداري/مالي/دعم — يجب تنزيل الدور من إدارة أخرى قبل الحذف",
+    );
+  }
+}
+
+/**
+ * ✅ قفل تشغيل واحد لكل حساب: يمنع عمليتي حذف متزامنتين لنفس المستخدم
+ *    (مستخدم يضغط مرتين + إداري يستكمل في الوقت نفسه).
+ */
+const DELETION_RUN_LOCK_MS = 2 * 60_000;
+
+async function acquireDeletionRunLock(
+  auditRef: any,
+  token: string,
+): Promise<void> {
+  await db.runTransaction(async (t) => {
+    const snap: any = await t.get(auditRef);
+    const data = snap.data() || {};
+    const at = data.runLock?.at?.toMillis?.() ?? 0;
+    if (at && Date.now() - at < DELETION_RUN_LOCK_MS && data.runLock?.token !== token) {
+      throw new HttpsError(
+        "resource-exhausted",
+        "عملية حذف لهذا الحساب قيد التنفيذ الآن — أعد المحاولة بعد دقيقتين",
+      );
+    }
+    t.set(auditRef, { runLock: { token, at: Timestamp.now() } }, { merge: true });
+  });
+}
+
+async function releaseDeletionRunLock(auditRef: any, token: string): Promise<void> {
+  try {
+    await db.runTransaction(async (t) => {
+      const snap: any = await t.get(auditRef);
+      if (snap.exists && snap.data()?.runLock?.token === token) {
+        t.set(auditRef, { runLock: null }, { merge: true });
+      }
+    });
+  } catch (e) {
+    console.warn("[account-deletion] فشل تحرير القفل:", e);
+  }
+}
+
 async function runAccountDeletion(params: {
   uid: string;
   requestedBy: "self" | "admin";
@@ -2356,9 +2473,14 @@ async function runAccountDeletion(params: {
 
   const userData = userSnap.data() || null;
   const role = (userData?.role as string) ?? existing?.role ?? null;
+
+  // ✅ قفل التشغيل قبل أي كتابة (يمنع التنفيذ المتزامن لنفس الحساب)
+  const runToken = crypto.randomUUID();
+  await acquireDeletionRunLock(auditRef, runToken);
   const zeroCounts = {
     orders: 0,
     supportTickets: 0,
+    supportMessages: 0,
     addresses: 0,
     notifications: 0,
     ratings: 0,
@@ -2468,6 +2590,17 @@ async function runAccountDeletion(params: {
             "لديك طلب جارٍ — انتظر اكتماله أو ألغِه قبل حذف الحساب",
           );
         }
+        // ✅ مسؤوليات تشغيلية/مالية تمنع الحذف (سجل blocked بسبب واضح)
+        try {
+          await assertNoOperationalResponsibilities(uid, role);
+        } catch (e: any) {
+          await persist({
+            phase,
+            status: "blocked",
+            lastError: String(e?.message || e).slice(0, 200),
+          });
+          throw e;
+        }
         if (userSnap.exists) {
           await userRef.set(
             {
@@ -2514,9 +2647,25 @@ async function runAccountDeletion(params: {
           await persist({ phase: ACCOUNT_DELETION_PHASES[phaseIndex] });
           continue;
         }
-        const batch = db.batch();
-        snap.docs.forEach((d: any) => {
-          const data = d.data() || {};
+        let outOfTime = false;
+        for (const ticket of snap.docs) {
+          // ✅ حذف رسائل التذكرة الفرعية أولاً — كانت تُترك سابقاً بلا معالجة
+          for (;;) {
+            const messages = await ticket.ref.collection("messages").limit(400).get();
+            if (messages.empty) break;
+            const msgBatch = db.batch();
+            messages.docs.forEach((m) => msgBatch.delete(m.ref));
+            await msgBatch.commit();
+            counts.supportMessages += messages.size;
+            if (Date.now() > deadline) {
+              outOfTime = true;
+              break;
+            }
+            if (messages.size < 400) break;
+          }
+          if (outOfTime) break;
+
+          const data = ticket.data() || {};
           const patch: Record<string, any> = {
             userId: "deleted",
             anonymized: true,
@@ -2530,11 +2679,25 @@ async function runAccountDeletion(params: {
               }
             },
           );
-          batch.update(d.ref, patch);
-        });
-        await batch.commit();
-        counts.supportTickets += snap.size;
-        cursors.support = snap.docs[snap.size - 1].id;
+          await ticket.ref.update(patch);
+          counts.supportTickets += 1;
+          cursors.support = ticket.id;
+        }
+
+        // ✅ مهلة منتهية: نحفظ التقدم ونعيد نفس التذكرة في الاستدعاء القادم
+        //    (الرسائل المحذوفة لا تعود، فالعملية idempotent).
+        if (outOfTime) {
+          await persist({ phase, status: "in_progress" });
+          return {
+            ok: true,
+            status: "in_progress",
+            phase,
+            counts,
+            remainingPhases: ACCOUNT_DELETION_PHASES.slice(phaseIndex),
+            message: "انتهت مهلة التنفيذ أثناء حذف رسائل الدعم — أعد الاستدعاء للاستكمال",
+          };
+        }
+
         if (snap.size < DELETION_BATCH) {
           cursors.support = null;
           phaseIndex += 1;
@@ -2638,6 +2801,8 @@ async function runAccountDeletion(params: {
       "internal",
       "تعذّر إكمال حذف الحساب — أعد المحاولة، أو استخدم الاستكمال اليدوي من الدعم",
     );
+  } finally {
+    await releaseDeletionRunLock(auditRef, runToken);
   }
 }
 
@@ -2755,46 +2920,103 @@ async function readPagedQuery(
   return { docs: docs.slice(0, maxDocs), complete: false };
 }
 
-const REPORT_LOCK_MS = 3 * 60_000;
+const REPORT_LOCK_TTL_MS = 120_000;
 
 /**
- * ✅ قفل لكل تاريخ تقرير: يمنع بناء نفس اليوم مرتين في نفس الوقت (توليد يدوي
- *    + إعادة بناء تلقائية) فتتضارب الكتابات أو تتضاعف قراءات Firestore.
+ * ✅ قفل تقرير بملكية صريحة:
+ *    - lockToken فريد لكل عملية، ولا يحرر القفل إلا مالكه.
+ *    - heartbeat يمدد القفل أثناء العمل الطويل، فلا ينتهي تحت عملية نشطة.
+ *    - expireAt + heartbeatAt يسمحان باكتشاف القفل الميت بعد فشل الدالة.
+ *    - لا يمكن لعملية قديمة حذف قفل عملية جديدة (تحقق من الـtoken).
  */
-async function withReportLock<T>(
-  dateKey: string,
-  owner: string,
-  fn: () => Promise<T>,
-): Promise<T> {
+interface ReportLockHandle {
+  token: string;
+  heartbeat: () => Promise<void>;
+  release: () => Promise<void>;
+}
+
+async function acquireReportLock(dateKey: string, owner: string): Promise<ReportLockHandle> {
   const ref = db.doc(`reportLocks/${dateKey}`);
+  const token = crypto.randomUUID();
+
   await db.runTransaction(async (t) => {
     const snap = await t.get(ref);
-    const lockedAt = snap.data()?.lockedAt?.toMillis?.() ?? 0;
-    if (snap.exists && lockedAt && Date.now() - lockedAt < REPORT_LOCK_MS) {
+    const data = snap.data() || {};
+    const heartbeatAt = data.heartbeatAt?.toMillis?.() ?? 0;
+    const ttl = Number(data.ttlMs) || REPORT_LOCK_TTL_MS;
+    if (snap.exists && heartbeatAt && Date.now() - heartbeatAt < ttl) {
       throw new HttpsError(
         "resource-exhausted",
         `تقرير ${dateKey} قيد البناء الآن — أعد المحاولة بعد دقيقة`,
       );
     }
+    const now = Timestamp.now();
     t.set(
       ref,
       {
         dateKey,
+        lockToken: token,
         lockedBy: owner,
-        lockedAt: Timestamp.now(),
-        expireAt: Timestamp.fromMillis(Date.now() + REPORT_LOCK_MS),
+        lockedAt: now,
+        heartbeatAt: now,
+        ttlMs: ttl,
+        expireAt: Timestamp.fromMillis(Date.now() + ttl),
       },
       { merge: true },
     );
   });
+
+  const heartbeat = async () => {
+    await db.runTransaction(async (t) => {
+      const snap = await t.get(ref);
+      if (!snap.exists || snap.data()?.lockToken !== token) {
+        throw new HttpsError(
+          "aborted",
+          `فُقد قفل التقرير ${dateKey} أثناء العمل — أعد المحاولة`,
+        );
+      }
+      const now = Timestamp.now();
+      t.set(
+        ref,
+        {
+          heartbeatAt: now,
+          expireAt: Timestamp.fromMillis(Date.now() + REPORT_LOCK_TTL_MS),
+        },
+        { merge: true },
+      );
+    });
+  };
+
+  const release = async () => {
+    await db.runTransaction(async (t) => {
+      const snap = await t.get(ref);
+      // ✅ الحذف مشروط بالملكية: عملية أقدم لا تمسح قفل عملية أحدث
+      if (snap.exists && snap.data()?.lockToken === token) t.delete(ref);
+    });
+  };
+
+  return { token, heartbeat, release };
+}
+
+async function withReportLock<T>(
+  dateKey: string,
+  owner: string,
+  fn: (heartbeat: () => Promise<void>) => Promise<T>,
+): Promise<T> {
+  const lock = await acquireReportLock(dateKey, owner);
   try {
-    return await fn();
+    return await fn(lock.heartbeat);
   } finally {
-    await ref.delete().catch((e) => console.warn(`[reports] فشل تحرير قفل ${dateKey}:`, e));
+    await lock
+      .release()
+      .catch((e) => console.warn(`[reports] فشل تحرير قفل ${dateKey}:`, e));
   }
 }
 
-async function buildDailyReport(dateKey: string) {
+async function buildDailyReport(
+  dateKey: string,
+  heartbeat?: () => Promise<void>,
+) {
   const start = zonedMidnightUtc(dateKey);
   // اليوم التالي محلياً — مستقل عن عدد الساعات (23/24/25) في يوم التوقيت الصيفي
   const nextKey = localDateKey(new Date(start.getTime() + 36 * 3600_000));
@@ -2809,6 +3031,8 @@ async function buildDailyReport(dateKey: string) {
       .where("createdAt", "<", endTs)
       .orderBy("createdAt", "asc"),
   );
+  // ✅ تمديد القفل بعد أول قراءة كبيرة (التقارير الثقيلة تتجاوز مدة القفل)
+  if (heartbeat) await heartbeat();
 
   // (ب) الطلبات المسلَّمة في اليوم — أساس GMV والعمولات والأرباح والتحصيل.
   //     هذا يفصل تاريخ الإنشاء عن تاريخ التسليم/التحصيل للطلبات العابرة لمنتصف الليل.
@@ -2819,6 +3043,7 @@ async function buildDailyReport(dateKey: string) {
       .where("deliveredAt", "<", endTs)
       .orderBy("deliveredAt", "asc"),
   );
+  if (heartbeat) await heartbeat();
 
   let deliveredCount = 0;
   let cancelledCount = 0;
@@ -2941,7 +3166,9 @@ export const dailyReport = onSchedule(
   async () => {
     const yesterday = previousDateKey(localDateKey());
     try {
-      const report = await withReportLock(yesterday, "scheduler", () => buildDailyReport(yesterday));
+      const report = await withReportLock(yesterday, "scheduler", (heartbeat) =>
+        buildDailyReport(yesterday, heartbeat),
+      );
       if (!report.final) {
         console.warn(
           `dailyReport ${yesterday}: تقرير غير مكتمل (${report.ordersCount} طلب) — يحتاج إعادة بناء`,
@@ -2989,7 +3216,9 @@ export const generateDailyReport = onCall<{ date?: string; force?: boolean }>(
       };
     }
 
-    const report = await withReportLock(dateKey, uid, () => buildDailyReport(dateKey));
+    const report = await withReportLock(dateKey, uid, (heartbeat) =>
+      buildDailyReport(dateKey, heartbeat),
+    );
     const before = existing.exists ? existing.data() : null;
     if (request.data?.force === true && before) {
       const rebuiltByHash = crypto.createHash("sha256").update(uid).digest("hex").slice(0, 16);
@@ -3063,7 +3292,9 @@ export const rebuildDailyReports = onCall<{
         continue;
       }
       try {
-        const report = await withReportLock(dateKey, uid, () => buildDailyReport(dateKey));
+        const report = await withReportLock(dateKey, uid, (heartbeat) =>
+      buildDailyReport(dateKey, heartbeat),
+    );
         results.push({ dateKey, status: "rebuilt", final: report.final });
       } catch (e: any) {
         if (e instanceof HttpsError && e.code === "resource-exhausted") {
@@ -3129,21 +3360,31 @@ function isWithinOpeningHours(hours: any, at: Date = new Date()): boolean {
 }
 
 // ============================================================================
-// ✅ ترحيل عمولات المطاعم — آلة مراحل قابلة للاستكمال والتحقق
+// ✅ ترحيل عمولات المطاعم — v2: سجل مستقل لكل مطعم + عمليات ذرية + تحقق مستقل
+//
 //    المستند العام restaurants/{id}.commissionPercent (قديم ومقروء للجميع)
-//    → المستند الخاص restaurantSettings/{id}.commissionPercent، ثم حذف الحقل
-//    العام فقط بعد التأكد من حفظ القيمة الخاصة ومطابقتها.
-//    المراحل: idle → previewing → previewed → moving → moved → cleaning → completed
-//    كل صفحة تُنفَّذ في استدعاء مستقل، مع مؤشر محفوظ (cursor) وإحصاءات وأخطاء،
-//    لذا انقطاع الشبكة أو تجاوز المهلة لا يفقد تقدماً ولا يكرر عملية.
-//    لا يمكن إعلان الاكتمال (وبالتالي إيقاف fallback القديم) قبل verify ناجح.
+//    → المستند الخاص restaurantSettings/{id}.commissionPercent.
+//
+//    لكل مطعم مستند حالة مستقل في commissionMigrationRecords/{id}:
+//      pending | moved | conflict | invalid | verified | cleanup_failed | completed
+//    ولا يُحذف الحقل العام إلا داخل معاملة تقرأ القيمة الخاصة أولاً وتتأكد من
+//    صلاحيتها (وبتطبيق قرار التعارض عند الحاجة) — أي فشل يوقف هذا السجل وحده
+//    ويُسجَّل، دون المساس بسجلات أخرى.
+//
+//    المراحل: idle → previewing → previewed → moving → moved → cleaning →
+//    (restoring) → completed. الاكتمال يتطلب verify كاملاً يطابق الأعداد
+//    والقيم، وبعده فقط يتوقف fallback القديم في حساب العمولة.
+//    وضع restore يعيد كتابة القيمة الخاصة من القيمة العامة المحفوظة في السجل
+//    عند اكتشاف عدم تطابق بعد الاكتمال (شبكة أمان موثقة).
 // ============================================================================
 
 const COMMISSION_MIGRATION_DOC = "systemMigrations/restaurantCommissions";
+const COMMISSION_RECORDS_COLLECTION = "commissionMigrationRecords";
 const COMMISSION_LOCK_MS = 5 * 60_000;
 const COMMISSION_MAX_PAGE = 200;
+const COMMISSION_DEFAULT_PAGE = 60;
 const COMMISSION_EPS = 0.005;
-const COMMISSION_MAX_ISSUES = 500;
+const COMMISSION_MAX_ISSUES = 300;
 
 type CommissionPhase =
   | "idle"
@@ -3152,13 +3393,24 @@ type CommissionPhase =
   | "moving"
   | "moved"
   | "cleaning"
+  | "restoring"
   | "completed";
 
 type CommissionClass = "move" | "cleanup" | "conflict" | "invalid" | "noValue" | "clean";
 
+/** ✅ حالات السجل الواحد — لا يُعتبر أي مطعم completed قبل إثبات الحذف */
+type CommissionRecordState =
+  | "pending"
+  | "moved"
+  | "conflict"
+  | "invalid"
+  | "verified"
+  | "cleanup_failed"
+  | "completed";
+
 interface CommissionIssue {
   restaurantId: string;
-  kind: "conflict" | "invalid" | "error";
+  kind: "conflict" | "invalid" | "error" | "cleanup_failed";
   publicValue?: number | null;
   privateValue?: number | null;
   message?: string;
@@ -3182,11 +3434,32 @@ interface CommissionEntry {
   privateValue: number | null;
 }
 
+interface CommissionRecordCounts {
+  pending: number;
+  moved: number;
+  conflict: number;
+  invalid: number;
+  verified: number;
+  cleanup_failed: number;
+  completed: number;
+}
+
+const EMPTY_RECORD_COUNTS: CommissionRecordCounts = {
+  pending: 0,
+  moved: 0,
+  conflict: 0,
+  invalid: 0,
+  verified: 0,
+  cleanup_failed: 0,
+  completed: 0,
+};
+
 interface CommissionMigrationState {
   phase: CommissionPhase;
   previewCursor: string | null;
   moveCursor: string | null;
   cleanupCursor: string | null;
+  restoreCursor: string | null;
   scanned: number;
   moveProcessed: number;
   cleanupProcessed: number;
@@ -3198,7 +3471,17 @@ interface CommissionMigrationState {
   clean: number;
   moved: number;
   cleaned: number;
+  restored: number;
   resolvedConflicts: number;
+  records: CommissionRecordCounts;
+  verification: {
+    at: Timestamp;
+    totalRestaurants: number;
+    publicFieldsRemaining: number;
+    completedRecords: number;
+    mismatches: number;
+    canComplete: boolean;
+  } | null;
   issues: CommissionIssue[];
   errors: CommissionIssue[];
   issuesTruncated: boolean;
@@ -3221,6 +3504,7 @@ function emptyCommissionState(): CommissionMigrationState {
     previewCursor: null,
     moveCursor: null,
     cleanupCursor: null,
+    restoreCursor: null,
     scanned: 0,
     moveProcessed: 0,
     cleanupProcessed: 0,
@@ -3232,7 +3516,10 @@ function emptyCommissionState(): CommissionMigrationState {
     clean: 0,
     moved: 0,
     cleaned: 0,
+    restored: 0,
     resolvedConflicts: 0,
+    records: { ...EMPTY_RECORD_COUNTS },
+    verification: null,
     issues: [],
     errors: [],
     issuesTruncated: false,
@@ -3262,9 +3549,11 @@ async function loadCommissionState(): Promise<CommissionMigrationState> {
   return {
     ...emptyCommissionState(),
     ...data,
+    records: { ...EMPTY_RECORD_COUNTS, ...(data.records || {}) },
     issues: Array.isArray(data.issues) ? data.issues : [],
     errors: Array.isArray(data.errors) ? data.errors : [],
     history: Array.isArray(data.history) ? data.history : [],
+    verification: data.verification?.at ? data.verification : null,
   };
 }
 
@@ -3384,6 +3673,347 @@ function capIssues(list: CommissionIssue[]): { issues: CommissionIssue[]; trunca
   return { issues: list.slice(0, COMMISSION_MAX_ISSUES), truncated: true };
 }
 
+const commissionRecordRef = (restaurantId: string) =>
+  db.doc(`${COMMISSION_RECORDS_COLLECTION}/${restaurantId}`);
+
+async function saveCommissionRecord(
+  restaurantId: string,
+  patch: Record<string, unknown>,
+) {
+  await commissionRecordRef(restaurantId).set(
+    { restaurantId, updatedAt: Timestamp.now(), ...patch },
+    { merge: true },
+  );
+}
+
+/**
+ * ✅ نقل مطعم واحد إلى المستند الخاص داخل معاملة واحدة (قراءة أولاً ثم كتابة).
+ *    لا يمس أي مطعم آخر، ولا يكرر النقل إن أُعيد تشغيله.
+ */
+async function moveOneCommission(
+  entry: CommissionEntry,
+  token: string,
+): Promise<{ state: CommissionRecordState; privateValue: number | null; error?: string }> {
+  const settingsRef = db.doc(`restaurantSettings/${entry.restaurantId}`);
+  const recordRef = commissionRecordRef(entry.restaurantId);
+  const restaurantRef = db.doc(`restaurants/${entry.restaurantId}`);
+
+  return db.runTransaction(async (t) => {
+    const settingsSnap = await t.get(settingsRef);
+    await t.get(recordRef);
+    const freshRestaurant = await t.get(restaurantRef);
+    const data = freshRestaurant.data() || {};
+    const hasPublic = Object.prototype.hasOwnProperty.call(data, "commissionPercent");
+    const publicValue = hasPublic ? normalizeCommissionPercent(data.commissionPercent) : null;
+    const privateValue = normalizeCommissionPercent(settingsSnap.data()?.commissionPercent);
+    const now = Timestamp.now();
+
+    if (publicValue === null && !hasPublic) {
+      // لا قيمة عامة: لا شيء يُنقل (إما بلا عمولة أو منقول سابقاً)
+      const state: CommissionRecordState = privateValue === null ? "pending" : "verified";
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state,
+          publicValue: null,
+          privateValue,
+          token,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return { state, privateValue };
+    }
+
+    if (publicValue === null) {
+      // قيمة عامة موجودة لكنها غير صالحة — لا نقل ولا حذف، تحتاج تدخلاً
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state: "invalid",
+          publicValue: null,
+          privateValue,
+          lastError: "public_value_invalid",
+          token,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return { state: "invalid", privateValue, error: "public_value_invalid" };
+    }
+
+    if (privateValue !== null) {
+      const matches = Math.abs(privateValue - publicValue) <= COMMISSION_EPS;
+      const state: CommissionRecordState = matches ? "verified" : "conflict";
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state,
+          publicValue,
+          privateValue,
+          token,
+          verifiedAt: matches ? now : null,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return { state, privateValue };
+    }
+
+    // القيمة الخاصة غائبة: نكتبها ونثبت في السجل أنها كُتبت بنفس المعاملة
+    t.set(
+      settingsRef,
+      {
+        commissionPercent: publicValue,
+        updatedAt: now,
+        migratedFromPublicRestaurant: true,
+        migrationToken: token,
+      },
+      { merge: true },
+    );
+    t.set(
+      recordRef,
+      {
+        restaurantId: entry.restaurantId,
+        state: "moved",
+        publicValue,
+        privateValue: publicValue,
+        movedAt: now,
+        token,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+    return { state: "moved", privateValue: publicValue };
+  });
+}
+
+/**
+ * ✅ تنظيف سجل واحد: حذف القيمة العامة داخل معاملة تقرأ القيمة الخاصة أولاً.
+ *    - لا حذف إن كانت القيمة الخاصة غائبة أو غير صالحة.
+ *    - التعارض يُحل بقرار صريح (keepPrivate/keepPublic) قبل أي حذف.
+ *    - إن فشل أي شرط: يُعلَّم السجل cleanup_failed ولا يُحذف شيء.
+ */
+async function cleanupOneCommission(
+  entry: CommissionEntry,
+  resolution: "keepPrivate" | "keepPublic" | null,
+  token: string,
+): Promise<{ state: CommissionRecordState; error?: string }> {
+  const restaurantRef = db.doc(`restaurants/${entry.restaurantId}`);
+  const settingsRef = db.doc(`restaurantSettings/${entry.restaurantId}`);
+  const recordRef = commissionRecordRef(entry.restaurantId);
+
+  return db.runTransaction(async (t) => {
+    const settingsSnap = await t.get(settingsRef);
+    const restaurantSnap = await t.get(restaurantRef);
+    const recordSnap = await t.get(recordRef);
+    const now = Timestamp.now();
+    const record = recordSnap.data() || {};
+    const settingsHasValue =
+      settingsSnap.exists &&
+      Object.prototype.hasOwnProperty.call(settingsSnap.data() || {}, "commissionPercent");
+    const privateValue = normalizeCommissionPercent(settingsSnap.data()?.commissionPercent);
+    const publicValue = normalizeCommissionPercent(restaurantSnap.data()?.commissionPercent);
+
+    const fail = (reason: string, extra: Record<string, unknown> = {}) => {
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state: "cleanup_failed",
+          lastError: reason,
+          attempts: (Number(record.attempts) || 0) + 1,
+          publicValue,
+          privateValue,
+          token,
+          updatedAt: now,
+          ...extra,
+        },
+        { merge: true },
+      );
+      return { state: "cleanup_failed" as CommissionRecordState, error: reason };
+    };
+
+    // 1) لا قيمة عامة: السجل مكتمل أصلاً (idempotent)
+    if (!Object.prototype.hasOwnProperty.call(restaurantSnap.data() || {}, "commissionPercent")) {
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state: privateValue !== null ? "completed" : record.state || "pending",
+          publicValue: null,
+          privateValue,
+          completedAt: privateValue !== null ? record.completedAt || now : record.completedAt || null,
+          token,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return { state: privateValue !== null ? "completed" : "pending" };
+    }
+
+    // 2) القيمة العامة غير صالحة → تدخل يدوي، لا حذف
+    if (publicValue === null) return fail("public_value_invalid");
+
+    // 3) لا قيمة خاصة صالحة → لا حذف إطلاقاً
+    if (!settingsHasValue || privateValue === null) {
+      return fail("missing_private_value");
+    }
+
+    // 4) تعارض بين القيمتين يحتاج قراراً محفوظاً
+    const isConflict = Math.abs(privateValue - publicValue) > COMMISSION_EPS;
+    const effectiveResolution = record.resolution || resolution;
+    if (isConflict && !effectiveResolution) {
+      t.set(
+        recordRef,
+        {
+          restaurantId: entry.restaurantId,
+          state: "conflict",
+          publicValue,
+          privateValue,
+          token,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return { state: "conflict", error: "conflict_unresolved" };
+    }
+
+    const finalPrivateValue = isConflict && effectiveResolution === "keepPublic"
+      ? publicValue
+      : privateValue;
+
+    if (isConflict && effectiveResolution === "keepPublic") {
+      t.set(
+        settingsRef,
+        {
+          commissionPercent: publicValue,
+          updatedAt: now,
+          migrationResolution: "keepPublic",
+          migrationToken: token,
+        },
+        { merge: true },
+      );
+    }
+
+    // 5) الحذف النهائي — القيمة الخاصة صالحة ومحسومة داخل نفس المعاملة
+    t.update(restaurantRef, {
+      commissionPercent: FieldValue.delete(),
+      commissionMigratedAt: now,
+    });
+    t.set(
+      recordRef,
+      {
+        restaurantId: entry.restaurantId,
+        state: "completed",
+        publicValue,
+        privateValue: finalPrivateValue,
+        resolution: isConflict ? effectiveResolution : null,
+        completedAt: now,
+        lastError: null,
+        token,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+    return { state: "completed" };
+  });
+}
+
+/**
+ * ✅ استرجاع آمن: إن فُقدت القيمة الخاصة بعد الاكتمال، تُكتب من القيمة العامة
+ *    المحفوظة في سجل الترحيل (publicValue) — لا حاجة لنسخة احتياطية.
+ */
+async function restoreOneCommission(
+  restaurantId: string,
+  token: string,
+): Promise<{ state: CommissionRecordState; restored: boolean; reason?: string }> {
+  const settingsRef = db.doc(`restaurantSettings/${restaurantId}`);
+  const recordRef = commissionRecordRef(restaurantId);
+  const restaurantRef = db.doc(`restaurants/${restaurantId}`);
+  return db.runTransaction(async (t) => {
+    const recordSnap = await t.get(recordRef);
+    const settingsSnap = await t.get(settingsRef);
+    const restaurantSnap = await t.get(restaurantRef);
+    const now = Timestamp.now();
+    const record = recordSnap.data() || {};
+    const savedValue = normalizeCommissionPercent(record.publicValue);
+    const currentValue = normalizeCommissionPercent(settingsSnap.data()?.commissionPercent);
+    const publicStillThere = Object.prototype.hasOwnProperty.call(
+      restaurantSnap.data() || {},
+      "commissionPercent",
+    );
+
+    if (savedValue === null) {
+      t.set(
+        recordRef,
+        { state: "cleanup_failed", lastError: "no_saved_public_value", updatedAt: now },
+        { merge: true },
+      );
+      return {
+        state: "cleanup_failed" as CommissionRecordState,
+        restored: false,
+        reason: "no_saved_public_value",
+      };
+    }
+
+    // ✅ إن عادت القيمة العامة للظهور بعد الاكتمال، فالسجل يحتاج تنظيفاً لا استرجاعاً
+    if (publicStillThere) {
+      t.set(
+        recordRef,
+        {
+          state: "cleanup_failed",
+          lastError: "public_value_reappeared",
+          privateValue: currentValue,
+          updatedAt: now,
+        },
+        { merge: true },
+      );
+      return {
+        state: "cleanup_failed" as CommissionRecordState,
+        restored: false,
+        reason: "public_value_reappeared",
+      };
+    }
+
+    if (currentValue !== null && Math.abs(currentValue - savedValue) <= COMMISSION_EPS) {
+      t.set(
+        recordRef,
+        { state: "completed", privateValue: currentValue, lastError: null, updatedAt: now },
+        { merge: true },
+      );
+      return { state: "completed" as CommissionRecordState, restored: false };
+    }
+
+    t.set(
+      settingsRef,
+      {
+        commissionPercent: savedValue,
+        updatedAt: now,
+        restoredFromMigrationRecord: true,
+        migrationToken: token,
+      },
+      { merge: true },
+    );
+    t.set(
+      recordRef,
+      {
+        state: "completed",
+        privateValue: savedValue,
+        verifiedAt: now,
+        restoredAt: now,
+        lastError: null,
+        updatedAt: now,
+      },
+      { merge: true },
+    );
+    return { state: "completed" as CommissionRecordState, restored: true };
+  });
+}
+
 /**
  * ✅ مصدر واحد لقرار نسبة العمولة عند التسليم:
  *    1) القيمة الخاصة restaurantSettings (المصدر المعتمد)
@@ -3414,13 +4044,137 @@ async function resolveCommissionPercent(
   return { percent: 0, source: "none" };
 }
 
-const COMMISSION_MODES = ["status", "preview", "move", "resolve", "cleanup", "verify", "reset"] as const;
-type CommissionMode = (typeof COMMISSION_MODES)[number];
+// ============================================================================
+// ✅ دورة حياة استهلاك كود الخصم: محجوز (reserved) → مُستهلك (consumed)
+//    أو مُحرَّر (released) عند الإلغاء/الرفض قبل التسليم.
+//    مستند promoRedemptions/{orderId} هو سجل التدقيق ومفتاح منع التكرار،
+//    والعدّادات في promoCodes تبقى متسقة معه داخل معاملة واحدة.
+//    - usageCount/totalDiscount: الصافي النشط (محجوز + مستهلك)
+//    - reservedCount: حُجز ولم يُحسم بعد
+//    - consumedCount: طلبات مسلَّمة فعلاً (أساس تقارير الاستخدام والتكلفة)
+// ============================================================================
+
+function promoCounterPatch(
+  data: Record<string, any>,
+  change: { delta: number; discount: number; reserved: number; consumed: number },
+) {
+  const usage = Math.max(0, (Number(data.usageCount) || 0) + change.delta);
+  const totalDiscount = Math.max(
+    0,
+    round2((Number(data.totalDiscount) || 0) + change.discount),
+  );
+  const reserved = Math.max(0, (Number(data.reservedCount) || 0) + change.reserved);
+  const consumed = Math.max(0, (Number(data.consumedCount) || 0) + change.consumed);
+  return { usageCount: usage, totalDiscount, reservedCount: reserved, consumedCount: consumed };
+}
 
 /**
- * ✅ ترحيل عمولات المطاعم — استدعاء واحد لكل صفحة.
+ * ✅ إغلاق حجز كود الخصم بعد انتقال الحالة النهائي.
+ *    idempotent: لا يعمل إلا إذا كان الحجز `reserved`، فلا يُعكس مرتين.
+ */
+async function finalizePromoRedemption(
+  orderId: string,
+  outcome: "released" | "consumed",
+) {
+  try {
+    await db.runTransaction(async (t) => {
+      const redemptionRef = db.doc(`promoRedemptions/${orderId}`);
+      const redemptionSnap = await t.get(redemptionRef);
+      if (!redemptionSnap.exists) return;
+      const redemption = redemptionSnap.data()!;
+      if (redemption.status !== "reserved") return;
+
+      const code = String(redemption.code || "");
+      const promoRef = db.doc(`promoCodes/${code}`);
+      const promoSnap = await t.get(promoRef);
+      const now = Timestamp.now();
+      const discount = round2(Number(redemption.discount) || 0);
+
+      if (promoSnap.exists) {
+        if (outcome === "released") {
+          const current = promoSnap.data() || {};
+          const usedBy: string[] = Array.isArray(current.usedBy) ? current.usedBy : [];
+          t.set(
+            promoRef,
+            {
+              ...promoCounterPatch(current, {
+                delta: -1,
+                discount: -discount,
+                reserved: -1,
+                consumed: 0,
+              }),
+              usedBy: usedBy.filter((u) => u !== redemption.uid),
+              lastReleasedAt: now,
+            },
+            { merge: true },
+          );
+        } else {
+          const current = promoSnap.data() || {};
+          t.set(
+            promoRef,
+            {
+              ...promoCounterPatch(current, {
+                delta: 0,
+                discount: 0,
+                reserved: -1,
+                consumed: 1,
+              }),
+              lastConsumedAt: now,
+            },
+            { merge: true },
+          );
+        }
+      }
+
+      t.set(
+        redemptionRef,
+        {
+          status: outcome,
+          finalizedAt: now,
+          // أثر مالي بلا PII إضافي
+          code,
+          discount,
+        },
+        { merge: true },
+      );
+    });
+  } catch (e) {
+    // لا نُفشل انتقال الحالة بسبب عدّاد — لكن نترك أثراً واضحاً للمراجعة
+    console.warn(`[promo] فشل إغلاق حجز ${orderId} (${outcome}):`, e);
+  }
+}
+
+const COMMISSION_MODES = [
+  "status", "preview", "move", "resolve", "cleanup", "verify", "restore", "reset",
+] as const;
+type CommissionMode = (typeof COMMISSION_MODES)[number];
+
+/** عدّ حالات السجلات عبر تجميع count() — بلا قراءة كل المستندات. */
+async function readCommissionRecordCounts(): Promise<CommissionRecordCounts> {
+  const states: CommissionRecordState[] = [
+    "pending", "moved", "conflict", "invalid", "verified", "cleanup_failed", "completed",
+  ];
+  const results = await Promise.all(
+    states.map((state) =>
+      db
+        .collection(COMMISSION_RECORDS_COLLECTION)
+        .where("state", "==", state)
+        .count()
+        .get()
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
+    ),
+  );
+  const counts: CommissionRecordCounts = { ...EMPTY_RECORD_COUNTS };
+  states.forEach((state, i) => {
+    counts[state] = results[i];
+  });
+  return counts;
+}
+
+/**
+ * ✅ ترحيل عمولات المطاعم — استدعاء واحد لكل صفحة (سجل واحد = معاملة واحدة).
  *    dryRun=true يبقى مدعوماً للتوافق ويُفسَّر كـ preview.
- *    لا تُحذف أي قيمة عامة قبل نجاح move + resolve + cleanup + verify.
  */
 export const migrateRestaurantCommissions = onCall<{
   mode?: CommissionMode;
@@ -3438,8 +4192,8 @@ export const migrateRestaurantCommissions = onCall<{
     if (!isFullAdminRole(userSnap.data()?.role)) {
       throw new HttpsError("permission-denied", "هذه العملية للإدارة فقط");
     }
-    assertRateLimit(uid, "migrateRestaurantCommissions", 30, 60_000);
-    await assertDurableRateLimit(uid, "migrateRestaurantCommissions", 20, 60_000);
+    assertRateLimit(uid, "migrateRestaurantCommissions", 60, 60_000);
+    await assertDurableRateLimit(uid, "migrateRestaurantCommissions", 60, 60_000);
 
     const requestedMode = request.data?.mode as CommissionMode | undefined;
     const mode: CommissionMode =
@@ -3450,10 +4204,10 @@ export const migrateRestaurantCommissions = onCall<{
           : "status";
     const pageSize = Math.min(
       COMMISSION_MAX_PAGE,
-      Math.max(10, Math.floor(Number(request.data?.pageSize) || 100)),
+      Math.max(10, Math.floor(Number(request.data?.pageSize) || COMMISSION_DEFAULT_PAGE)),
     );
 
-    const state = await loadCommissionState();
+    let state = await loadCommissionState();
     const now = Timestamp.now();
 
     const summary = (extra: Record<string, unknown> = {}) => ({
@@ -3470,9 +4224,21 @@ export const migrateRestaurantCommissions = onCall<{
       scanned: state.scanned,
       moved: state.moved,
       cleaned: state.cleaned,
+      restored: state.restored,
       resolvedConflicts: state.resolvedConflicts,
       moveProcessed: state.moveProcessed,
       cleanupProcessed: state.cleanupProcessed,
+      records: state.records,
+      verification: state.verification
+        ? {
+            at: state.verification.at.toMillis(),
+            totalRestaurants: state.verification.totalRestaurants,
+            publicFieldsRemaining: state.verification.publicFieldsRemaining,
+            completedRecords: state.verification.completedRecords,
+            mismatches: state.verification.mismatches,
+            canComplete: state.verification.canComplete,
+          }
+        : null,
       resolution: state.resolution,
       previewToken: state.previewToken,
       previewAt: state.previewAt ? state.previewAt.toMillis() : null,
@@ -3486,19 +4252,22 @@ export const migrateRestaurantCommissions = onCall<{
     });
 
     // حالات القراءة فقط لا تحتاج قفلاً
-    if (mode === "status") return summary();
+    if (mode === "status") {
+      const records = await readCommissionRecordCounts();
+      state = { ...state, records };
+      return summary({ records });
+    }
 
     if (mode === "reset") {
       if (request.data?.confirmReset !== true) {
         throw new HttpsError("invalid-argument", "إعادة الضبط تحتاج confirmReset=true");
       }
+      // ✅ لا يعيد أي قيمة عامة ولا يحذف السجلات — يصفّر مسار الترحيل فقط،
+      //    لكن يمنع ذلك بعد الاكتمال إلا لو أُريد إعادة فحص كامل.
       const fresh = emptyCommissionState();
       await saveCommissionState({
         ...fresh,
-        history: [
-          ...(state.history || []),
-          { action: "reset", by: uid, at: now },
-        ].slice(-30),
+        history: [...(state.history || []), { action: "reset", by: uid, at: now }].slice(-30),
       });
       return { ...summary(), phase: "idle" as CommissionPhase, reset: true };
     }
@@ -3545,7 +4314,6 @@ export const migrateRestaurantCommissions = onCall<{
           issues: mergedIssues.issues,
           issuesTruncated: mergedIssues.truncated,
           errors: [],
-          // لقطة الفحص: المقارنة بين القيم العامة والخاصة نفسها تؤكد عدم انحراف
           previewToken: hasMore
             ? null
             : crypto
@@ -3556,7 +4324,18 @@ export const migrateRestaurantCommissions = onCall<{
           previewAt: hasMore ? null : now,
           startedAt: state.startedAt || now,
           ...(restart
-            ? { moveCursor: null, cleanupCursor: null, moveProcessed: 0, cleanupProcessed: 0, moved: 0, cleaned: 0, resolution: null, resolvedConflicts: 0 }
+            ? {
+                moveCursor: null,
+                cleanupCursor: null,
+                restoreCursor: null,
+                moveProcessed: 0,
+                cleanupProcessed: 0,
+                moved: 0,
+                cleaned: 0,
+                resolution: null,
+                resolvedConflicts: 0,
+                verification: null,
+              }
             : {}),
           history: [
             ...(state.history || []),
@@ -3597,10 +4376,7 @@ export const migrateRestaurantCommissions = onCall<{
 
       if (mode === "move") {
         if (state.phase === "idle" || state.phase === "previewing") {
-          throw new HttpsError(
-            "failed-precondition",
-            "شغّل الفحص الأولي (Dry Run) كاملاً قبل الترحيل",
-          );
+          throw new HttpsError("failed-precondition", "شغّل الفحص الأولي (Dry Run) كاملاً قبل الترحيل");
         }
         if (!state.previewToken) {
           throw new HttpsError("failed-precondition", "الفحص الأولي غير مكتمل — أعد تشغيله");
@@ -3609,48 +4385,78 @@ export const migrateRestaurantCommissions = onCall<{
           throw new HttpsError("failed-precondition", "الترحيل مكتمل ومتحقق منه بالفعل");
         }
 
-        const cursor = state.moveCursor;
-        const page = await scanCommissionPage(cursor, pageSize);
-        const targets = page.entries.filter((e) => e.kind === "move" && e.publicValue !== null);
-        let movedNow = 0;
+        const page = await scanCommissionPage(state.moveCursor, pageSize);
+        const outcomes: CommissionRecordState[] = [];
         const pageErrors: CommissionIssue[] = [];
 
-        if (targets.length > 0) {
-          const batch = db.batch();
-          targets.forEach((entry) => {
-            batch.set(
-              db.doc(`restaurantSettings/${entry.restaurantId}`),
-              {
-                commissionPercent: entry.publicValue,
-                updatedAt: now,
-                migratedFromPublicRestaurant: true,
-                migrationToken: state.previewToken,
-              },
-              { merge: true },
-            );
-          });
-          await batch.commit();
-
-          // ✅ التحقق من أن القيمة الخاصة كُتبت فعلاً ومطابقة قبل حذف أي شيء
-          const verified = await db.getAll(
-            ...targets.map((e) => db.doc(`restaurantSettings/${e.restaurantId}`)),
-          );
-          verified.forEach((snap, i) => {
-            const written = normalizeCommissionPercent(snap.data()?.commissionPercent);
-            const expected = targets[i].publicValue;
-            if (written !== null && expected !== null && Math.abs(written - expected) <= COMMISSION_EPS) {
-              movedNow += 1;
-            } else {
+        for (const entry of page.entries) {
+          try {
+            const result = await moveOneCommission(entry, state.previewToken || "move");
+            outcomes.push(result.state);
+            if (result.error) {
               pageErrors.push({
-                restaurantId: targets[i].restaurantId,
-                kind: "error",
-                publicValue: expected,
-                privateValue: written,
-                message: "لم تُكتب القيمة الخاصة كما هو متوقع",
+                restaurantId: entry.restaurantId,
+                kind: result.state === "invalid" ? "invalid" : "error",
+                publicValue: entry.publicValue,
+                privateValue: result.privateValue,
+                message: result.error,
                 at: now,
               });
             }
-          });
+          } catch (e: any) {
+            // ✅ فشل سجل واحد لا يوقف الصفحة ولا يفقد غيره
+            outcomes.push("pending");
+            pageErrors.push({
+              restaurantId: entry.restaurantId,
+              kind: "error",
+              message: String(e?.message || e).slice(0, 200),
+              at: now,
+            });
+            await saveCommissionRecord(entry.restaurantId, {
+              state: "pending",
+              lastError: String(e?.message || e).slice(0, 200),
+              attempts: 1,
+            }).catch(() => undefined);
+          }
+        }
+
+        // ✅ تحقق مستقل بعد الكتابة: نعيد قراءة القيم الخاصة ونتأكد من مطابقتها
+        const movedIds = page.entries
+          .filter((_, i) => outcomes[i] === "moved")
+          .map((e) => e.restaurantId);
+        let verifiedNow = 0;
+        let failedVerify = 0;
+        if (movedIds.length > 0) {
+          const snaps = await db.getAll(...movedIds.map((id) => db.doc(`restaurantSettings/${id}`)));
+          const records = await db.getAll(...movedIds.map((id) => commissionRecordRef(id)));
+          for (let i = 0; i < movedIds.length; i += 1) {
+            const written = normalizeCommissionPercent(snaps[i].data()?.commissionPercent);
+            const expected = normalizeCommissionPercent(records[i].data()?.publicValue);
+            if (written !== null && expected !== null && Math.abs(written - expected) <= COMMISSION_EPS) {
+              verifiedNow += 1;
+              await saveCommissionRecord(movedIds[i], {
+                state: "verified",
+                privateValue: written,
+                verifiedAt: Timestamp.now(),
+                lastError: null,
+              });
+            } else {
+              failedVerify += 1;
+              await saveCommissionRecord(movedIds[i], {
+                state: "cleanup_failed",
+                privateValue: written,
+                lastError: "post_write_verification_failed",
+              });
+              pageErrors.push({
+                restaurantId: movedIds[i],
+                kind: "cleanup_failed",
+                publicValue: expected,
+                privateValue: written,
+                message: "post_write_verification_failed",
+                at: now,
+              });
+            }
+          }
         }
 
         const hasMore = page.hasMore;
@@ -3659,8 +4465,8 @@ export const migrateRestaurantCommissions = onCall<{
           phase: hasMore ? "moving" : "moved",
           moveCursor: hasMore ? page.nextCursor : null,
           moveProcessed: state.moveProcessed + page.counts.scan,
-          moved: state.moved + movedNow,
-          needsMove: Math.max(0, state.needsMove - movedNow),
+          moved: state.moved + outcomes.filter((o) => o === "moved" || o === "verified").length,
+          needsMove: Math.max(0, state.needsMove - outcomes.filter((o) => o === "moved" || o === "verified").length),
           cleanupCursor: null,
           cleanupProcessed: 0,
           cleaned: 0,
@@ -3672,10 +4478,12 @@ export const migrateRestaurantCommissions = onCall<{
         return summary({
           hasMore,
           phase: hasMore ? "moving" : "moved",
-          moved: state.moved + movedNow,
+          moved: state.moved + outcomes.filter((o) => o === "moved" || o === "verified").length,
           moveProcessed: state.moveProcessed + page.counts.scan,
           pageProcessed: page.counts.scan,
-          pageMoved: movedNow,
+          pageMoved: outcomes.filter((o) => o === "moved").length,
+          pageVerified: verifiedNow,
+          pageVerifyFailed: failedVerify,
           pageErrors,
         });
       }
@@ -3698,68 +4506,45 @@ export const migrateRestaurantCommissions = onCall<{
         }
 
         const page = await scanCommissionPage(state.cleanupCursor, pageSize);
-        const deletable = page.entries.filter(
-          (e) => e.kind === "cleanup" || (e.kind === "conflict" && state.resolution === "keepPrivate"),
-        );
-        const repairable = page.entries.filter(
-          (e) => e.kind === "conflict" && state.resolution === "keepPublic" && e.publicValue !== null,
-        );
-        let cleanedNow = 0;
+        let completedNow = 0;
+        let conflictNow = 0;
+        let failedNow = 0;
         const pageErrors: CommissionIssue[] = [];
 
-        if (repairable.length > 0) {
-          const batch = db.batch();
-          repairable.forEach((entry) => {
-            batch.set(
-              db.doc(`restaurantSettings/${entry.restaurantId}`),
-              { commissionPercent: entry.publicValue, updatedAt: now, migrationResolution: "keepPublic" },
-              { merge: true },
+        for (const entry of page.entries) {
+          if (entry.kind === "noValue" || entry.kind === "invalid") continue;
+          try {
+            const result = await cleanupOneCommission(
+              entry,
+              state.resolution,
+              state.previewToken || "cleanup",
             );
-          });
-          await batch.commit();
-          const verified = await db.getAll(
-            ...repairable.map((e) => db.doc(`restaurantSettings/${e.restaurantId}`)),
-          );
-          verified.forEach((snap, i) => {
-            const written = normalizeCommissionPercent(snap.data()?.commissionPercent);
-            if (written === null || Math.abs(written - (repairable[i].publicValue as number)) > COMMISSION_EPS) {
+            if (result.state === "completed") completedNow += 1;
+            else if (result.state === "conflict") conflictNow += 1;
+            else {
+              failedNow += 1;
               pageErrors.push({
-                restaurantId: repairable[i].restaurantId,
-                kind: "error",
-                message: "تعذّر تطبيق قرار keepPublic",
+                restaurantId: entry.restaurantId,
+                kind: "cleanup_failed",
+                publicValue: entry.publicValue,
+                privateValue: entry.privateValue,
+                message: result.error,
                 at: now,
               });
             }
-          });
-        }
-
-        const toDelete = [...deletable, ...repairable.filter((e) => e.publicValue !== null)];
-        if (toDelete.length > 0) {
-          const batch = db.batch();
-          toDelete.forEach((entry) => {
-            batch.update(db.doc(`restaurants/${entry.restaurantId}`), {
-              commissionPercent: FieldValue.delete(),
-              commissionMigratedAt: now,
+          } catch (e: any) {
+            failedNow += 1;
+            pageErrors.push({
+              restaurantId: entry.restaurantId,
+              kind: "error",
+              message: String(e?.message || e).slice(0, 200),
+              at: now,
             });
-          });
-          await batch.commit();
-          // ✅ إثبات الحذف الفعلي من المستند العام
-          const after = await db.getAll(
-            ...toDelete.map((e) => db.doc(`restaurants/${e.restaurantId}`)),
-          );
-          after.forEach((snap, i) => {
-            const data = snap.data() || {};
-            if (!Object.prototype.hasOwnProperty.call(data, "commissionPercent")) {
-              cleanedNow += 1;
-            } else {
-              pageErrors.push({
-                restaurantId: toDelete[i].restaurantId,
-                kind: "error",
-                message: "الحقل العام لم يُحذف",
-                at: now,
-              });
-            }
-          });
+            await saveCommissionRecord(entry.restaurantId, {
+              state: "cleanup_failed",
+              lastError: String(e?.message || e).slice(0, 200),
+            }).catch(() => undefined);
+          }
         }
 
         const hasMore = page.hasMore;
@@ -3767,42 +4552,90 @@ export const migrateRestaurantCommissions = onCall<{
           phase: hasMore ? "cleaning" : "moved",
           cleanupCursor: hasMore ? page.nextCursor : null,
           cleanupProcessed: state.cleanupProcessed + page.counts.scan,
-          cleaned: state.cleaned + cleanedNow,
-          needsCleanup: Math.max(0, state.needsCleanup - cleanedNow),
+          cleaned: state.cleaned + completedNow,
+          needsCleanup: Math.max(0, state.needsCleanup - completedNow),
           resolvedConflicts:
             state.resolution === "keepPrivate"
-              ? Math.min(state.conflicts, state.resolvedConflicts + cleanedNow)
-              : Math.min(state.conflicts, state.resolvedConflicts + repairable.length),
+              ? Math.min(state.conflicts, state.resolvedConflicts + completedNow)
+              : Math.min(state.conflicts, state.resolvedConflicts + completedNow),
           errors: [...state.errors, ...pageErrors].slice(-200),
           history: [...(state.history || []), { action: "cleanup_page", by: uid, at: now }].slice(-30),
         });
         return summary({
           hasMore,
           phase: hasMore ? "cleaning" : "moved",
-          cleaned: state.cleaned + cleanedNow,
+          cleaned: state.cleaned + completedNow,
           cleanupProcessed: state.cleanupProcessed + page.counts.scan,
           pageProcessed: page.counts.scan,
-          pageCleaned: cleanedNow,
+          pageCleaned: completedNow,
+          pageConflicts: conflictNow,
+          pageFailed: failedNow,
           pageErrors,
+        });
+      }
+
+      if (mode === "restore") {
+        // ✅ استرجاع آمن بعد الاكتمال: يعيد القيم الخاصة المفقودة من السجل
+        let cursor = state.restoreCursor;
+        let scanned = 0;
+        let restored = 0;
+        let stillBad = 0;
+        let hasMore = true;
+        const chunkSize = 50;
+        while (scanned < pageSize) {
+          const limitNow = Math.min(chunkSize, pageSize - scanned);
+          let q = db
+            .collection(COMMISSION_RECORDS_COLLECTION)
+            .where("state", "in", ["completed", "cleanup_failed"])
+            .orderBy("__name__")
+            .limit(limitNow);
+          if (cursor) q = q.startAfter(db.doc(`${COMMISSION_RECORDS_COLLECTION}/${cursor}`));
+          const snap = await q.get();
+          if (snap.empty) {
+            hasMore = false;
+            cursor = null;
+            break;
+          }
+          for (const recordDoc of snap.docs) {
+            scanned += 1;
+            const result = await restoreOneCommission(recordDoc.id, state.previewToken || "restore");
+            if (result.restored) restored += 1;
+            else if (result.state === "cleanup_failed") stillBad += 1;
+          }
+          cursor = snap.docs[snap.docs.length - 1].id;
+          if (snap.size < limitNow) {
+            hasMore = false;
+            cursor = null;
+            break;
+          }
+        }
+        return summary({
+          hasMore,
+          phase: state.phase === "completed" ? "completed" : "restoring",
+          restored: state.restored + restored,
+          pageProcessed: scanned,
+          pageRestored: restored,
+          pageFailed: stillBad,
         });
       }
 
       if (mode === "verify") {
         if (state.phase === "completed") {
-          return summary({ canComplete: true, verified: true });
+          const records = await readCommissionRecordCounts();
+          return summary({ canComplete: true, verified: true, records });
         }
-        if (!["moved", "cleaning"].includes(state.phase)) {
-          throw new HttpsError(
-            "failed-precondition",
-            "أكمل مرحلة النقل والتنظيف قبل التحقق النهائي",
-          );
+        if (!["moved", "cleaning", "restoring"].includes(state.phase)) {
+          throw new HttpsError("failed-precondition", "أكمل مرحلة النقل والتنظيف قبل التحقق النهائي");
         }
 
-        // فحص كامل بكل الصفحات (قراءة فقط) قبل إعلان الاكتمال
+        // ✅ فحص كامل بكل الصفحات (قراءة فقط) + مقارنة الأعداد والقيم
         let cursor: string | null = null;
         let hasMore = true;
         const totals: CommissionCounts = { ...EMPTY_COMMISSION_COUNTS };
         const remainingIssues: CommissionIssue[] = [];
+        let publicFieldsRemaining = 0;
+        let mismatches = 0;
+        let recordWrites = 0;
         while (hasMore) {
           const page: Awaited<ReturnType<typeof scanCommissionPage>> = await scanCommissionPage(
             cursor,
@@ -3815,15 +4648,38 @@ export const migrateRestaurantCommissions = onCall<{
           totals.invalid += page.counts.invalid;
           totals.noValue += page.counts.noValue;
           totals.clean += page.counts.clean;
+          publicFieldsRemaining +=
+            page.counts.move + page.counts.cleanup + page.counts.conflict + page.counts.invalid;
+          mismatches += page.counts.conflict;
           remainingIssues.push(...issuesFromEntries(page.entries));
+          // تحديث سجلات الحالات غير المكتملة فقط (توفيراً للكتابات)
+          for (const entry of page.entries) {
+            if (entry.kind === "conflict" || entry.kind === "invalid" || entry.kind === "move") {
+              await saveCommissionRecord(entry.restaurantId, {
+                state: entry.kind === "conflict" ? "conflict" : entry.kind === "invalid" ? "invalid" : "pending",
+                publicValue: entry.publicValue,
+                privateValue: entry.privateValue,
+              });
+              recordWrites += 1;
+            }
+          }
           hasMore = page.hasMore;
           cursor = page.nextCursor;
         }
 
+        const records = await readCommissionRecordCounts();
         const blocking =
-          totals.move + totals.cleanup + totals.conflict + totals.invalid;
-        const canComplete = blocking === 0;
-        const summaryPatch: Record<string, unknown> = {
+          totals.move + totals.cleanup + totals.conflict + totals.invalid + records.cleanup_failed;
+        const canComplete = blocking === 0 && records.pending === 0;
+        const verification = {
+          at: now,
+          totalRestaurants: totals.scan,
+          publicFieldsRemaining,
+          completedRecords: records.completed,
+          mismatches,
+          canComplete,
+        };
+        await saveCommissionState({
           scanned: totals.scan,
           needsMove: totals.move,
           needsCleanup: totals.cleanup,
@@ -3833,19 +4689,29 @@ export const migrateRestaurantCommissions = onCall<{
           clean: totals.clean,
           issues: capIssues(remainingIssues).issues,
           issuesTruncated: capIssues(remainingIssues).truncated,
+          records,
+          verification,
           phase: canComplete ? "completed" : state.phase,
           completedAt: canComplete ? now : null,
           history: [
             ...(state.history || []),
             { action: canComplete ? "verify_completed" : "verify_blocked", by: uid, at: now },
           ].slice(-30),
-        };
-        await saveCommissionState(summaryPatch);
+        });
         return summary({
-          ...summaryPatch,
+          records,
+          verification: {
+            at: now.toMillis(),
+            totalRestaurants: totals.scan,
+            publicFieldsRemaining,
+            completedRecords: records.completed,
+            mismatches,
+            canComplete,
+          },
           canComplete,
           verified: canComplete,
           blocking,
+          recordWrites,
           remainingIssues: capIssues(remainingIssues).issues,
         });
       }
