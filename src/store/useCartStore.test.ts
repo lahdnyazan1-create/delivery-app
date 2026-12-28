@@ -186,6 +186,40 @@ describe("مفتاح نيّة الطلب في السلة", () => {
     expect(second).not.toBe(first);
   });
 
+  it("يولّد مفتاحاً جديداً عند تغيير وقت الجدولة (نفس السلة)", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700000000000,
+    });
+    const same = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700000000000,
+    });
+    const later = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700007200000,
+    });
+    expect(same).toBe(first);
+    expect(later).not.toBe(first);
+  });
+
+  it("يعيد استخدام نتيجة الطلب السابق لنفس الجدولة بدل رفضه", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const ctx = { scheduledFor: 1700000000000, paymentMethod: "CASH" };
+    useCartStore.getState().getCheckoutKey(ctx);
+    const fingerprint = useCartStore.getState().checkoutKeyFingerprint;
+    expect(fingerprint).toBeTruthy();
+    useCartStore.setState({ checkoutKey: "idem-1" });
+    // نفس البصمة ⇒ يعيد نفس المفتاح (الخادم يعيد نتيجة الطلب السابق بدل رفضه)
+    const second = useCartStore.getState().getCheckoutKey(ctx);
+    expect(second).toBe("idem-1");
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير الإحداثيات (عنوان مختلف لنفس النص)", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey({ customerLat: 32.2211, customerLng: 35.2544 });
+    const second = useCartStore.getState().getCheckoutKey({ customerLat: 32.2212, customerLng: 35.2544 });
+    expect(second).not.toBe(first);
+  });
+
   it("clearCart يصفّر المفتاح فلا يُعاد استخدامه لطلب لاحق", () => {
     useCartStore.getState().addToCart("a", "r1");
     useCartStore.getState().getCheckoutKey();

@@ -5,6 +5,13 @@ import { calcTotals } from "@/lib/calcTotals";
 import { checkPromoCode } from "@/lib/orders";
 import { useDataStore } from "./useDataStore";
 
+export interface CheckoutContext {
+  scheduledFor?: number | null;
+  paymentMethod?: string | null;
+  customerLat?: number | null;
+  customerLng?: number | null;
+}
+
 interface CartState {
   cart: CartItem[];
   cartRestaurantId: string | null;
@@ -21,7 +28,8 @@ interface CartState {
   /** ✅ بصمة محتوى الطلب المرتبطة بالمفتاح: تغيّر السلة/العنوان = نيّة جديدة */
   checkoutKeyFingerprint: string | null;
 
-  getCheckoutKey: () => string;
+  /** ✅ مفتاح نيّة الطلب — يشمل كل ما يغيّر الطلب فعلياً (ومنها الجدولة) */
+  getCheckoutKey: (context?: CheckoutContext) => string;
 
   addToCart: (dishId: string, restaurantId: string, notes?: string, selectedAddons?: any[], quantity?: number) => { ok: boolean; message?: string; conflict?: boolean };
   replaceCartAndAdd: (dishId: string, restaurantId: string, notes?: string, selectedAddons?: any[], quantity?: number) => void;
@@ -40,34 +48,50 @@ interface CartState {
  * ✅ بصمة ثابتة لمحتوى نيّة الطلب (بدون أسعار — الخادم هو من يحسب المال).
  *    الغرض منها فقط: هل هذه إعادة محاولة لنفس الطلب أم طلب جديد؟
  */
-function cartFingerprint(state: {
-  cart: CartItem[];
-  cartRestaurantId: string | null;
-  appliedPromo: string | null;
-  selectedZoneId: string | null;
-  deliveryAddressDetails: string;
-  orderNotes: string;
-}): string {
+function cartFingerprint(
+  state: {
+    cart: CartItem[];
+    cartRestaurantId: string | null;
+    appliedPromo: string | null;
+    selectedZoneId: string | null;
+    deliveryAddressDetails: string;
+    orderNotes: string;
+  },
+  context: CheckoutContext = {},
+): string {
+  const round6 = (n: unknown) => {
+    const value = Number(n);
+    return Number.isFinite(value) ? Math.round(value * 1e6) / 1e6 : null;
+  };
   const items = state.cart
     .map((item) => ({
       dishId: item.dishId,
       quantity: item.quantity,
-      notes: item.notes || "",
+      notes: (item.notes || "").trim(),
       addons: (item.selectedAddons || [])
-        .map((a: any) => ({ id: a?.id ?? null, price: Number(a?.price) || 0 }))
-        .sort((a: any, b: any) => String(a.id).localeCompare(String(b.id))),
+        .map((a: any) => ({
+          id: a?.id ?? null,
+          // السعر يدخل البصمة كما يرسله العميل، والخادم يعيد حسابه دائماً
+          price: Math.round((Number(a?.price) || 0) * 100) / 100,
+        }))
+        .sort((a: any, b: any) => `${a.id}:${a.price}`.localeCompare(`${b.id}:${b.price}`)),
     }))
     .sort((a, b) =>
       a.dishId === b.dishId
         ? JSON.stringify(a).localeCompare(JSON.stringify(b))
         : a.dishId.localeCompare(b.dishId),
     );
+  // ✅ نفس قائمة الحقول التي يبصمها الخادم — أي تغيير فيها = نيّة طلب جديدة
   return JSON.stringify({
     r: state.cartRestaurantId,
     p: state.appliedPromo,
     z: state.selectedZoneId,
     a: state.deliveryAddressDetails.trim(),
     n: state.orderNotes.trim(),
+    pm: (context.paymentMethod || "CASH").toString(),
+    sf: context.scheduledFor ? Math.floor(Number(context.scheduledFor)) : null,
+    lat: round6(context.customerLat),
+    lng: round6(context.customerLng),
     i: items,
   });
 }
@@ -90,9 +114,9 @@ export const useCartStore = create<CartState>()(
       //    العنوان)، ويُستبدل تلقائياً عند أي تغيير. بهذا: الضغط المزدوج أو
       //    إعادة المحاولة بعد انقطاع الشبكة لا تُنشئ طلباً ثانياً، وتعديل
       //    السلة لا يُعيد طلباً قديماً على أنه الطلب الجديد.
-      getCheckoutKey: () => {
+      getCheckoutKey: (context?: CheckoutContext) => {
         const state = get();
-        const fingerprint = cartFingerprint(state);
+        const fingerprint = cartFingerprint(state, context);
         if (state.checkoutKey && state.checkoutKeyFingerprint === fingerprint) {
           return state.checkoutKey;
         }

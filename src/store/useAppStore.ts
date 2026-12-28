@@ -170,7 +170,12 @@ export const useAppStore = () => {
         // لزيادة موثوقية الموقع لدى المندوب، دون إجبار المستخدم على أي خطوة إضافية
         customerLat: user?.lat ?? null,
         customerLng: user?.lng ?? null,
-        idempotencyKey: useCartStore.getState().getCheckoutKey(),
+        idempotencyKey: useCartStore.getState().getCheckoutKey({
+          scheduledFor: scheduledFor ?? null,
+          paymentMethod,
+          customerLat: user?.lat ?? null,
+          customerLng: user?.lng ?? null,
+        }),
         scheduledFor: scheduledFor ?? null,
       });
       if (result.ok) {
