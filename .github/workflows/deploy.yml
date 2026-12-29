@@ -63,6 +63,7 @@ jobs:
 
       - name: تحضير مفتاح الاعتماد (تشخيص أطوال القيم فقط)
         env:
+          KEY_F: ${{ secrets.KEY2 }}
           KEY_A: ${{ secrets.KEY_FI }}
           KEY_B: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           KEY_C: ${{ secrets.KEY_FI_JSON }}
@@ -72,6 +73,7 @@ jobs:
         run: |
           set -u
           echo "أطوال القيم المتاحة (0 = غير موجود):"
+          echo "  secrets.KEY2                     : ${#KEY_F}"
           echo "  secrets.KEY_FI                   : ${#KEY_A}"
           echo "  secrets.FIREBASE_SERVICE_ACCOUNT : ${#KEY_B}"
           echo "  secrets.KEY_FI_JSON              : ${#KEY_C}"
@@ -80,7 +82,7 @@ jobs:
           echo "  vars.KEY_FI                      : ${#VAR_A}"
 
           SA_JSON=""
-          for CAND in "$KEY_A" "$KEY_B" "$KEY_C" "$KEY_D" "$KEY_E" "$VAR_A"; do
+          for CAND in "$KEY_F" "$KEY_A" "$KEY_B" "$KEY_C" "$KEY_D" "$KEY_E" "$VAR_A"; do
             if [ -n "$CAND" ]; then SA_JSON="$CAND"; break; fi
           done
 
