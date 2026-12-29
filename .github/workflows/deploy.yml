@@ -17,6 +17,15 @@ on:
           - rules
           - functions
           - hosting
+      environment:
+        description: 'بيئة GitHub التي تحوي السر KEY_FI'
+        type: choice
+        required: true
+        default: Key
+        options:
+          - Key
+          - Production
+          - Preview
 
   push:
     tags:
@@ -37,7 +46,9 @@ jobs:
   deploy:
     name: Firebase deploy (${{ github.event.inputs.target || 'all' }})
     runs-on: ubuntu-latest
-    environment: production
+    environment:
+      name: ${{ github.event.inputs.environment || 'Key' }}
+      url: https://zest-delivery-97e51.web.app
 
     steps:
       - name: Checkout
