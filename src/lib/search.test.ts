@@ -75,7 +75,9 @@ describe("البحث والفلاتر والترتيب", () => {
       enabled: true, programName: "نقاط", programDescription: "",
       pointValue: 0.01, minRedeemPoints: 100, maxRedeemPointsPerOrder: 2000,
       maxRedeemPercentOfOrder: 50, pointsPerCurrency: 1, minOrderForPoints: 15,
-      allowPickupEarn: true, allowCouponEarn: true, campaignActive: true,
+      pointsExpiryDays: 180, allowPickupEarn: true, allowCouponEarn: true,
+      allowStackWithPromos: false, firstOrderBonus: 100, streakCount: 5,
+      streakWindowDays: 7, streakBonus: 200, campaignActive: true,
     },
     pickup: {
       enabled: true, fee: 0, minOrder: 0, defaultPrepMinutes: 20,
@@ -95,7 +97,7 @@ describe("البحث والفلاتر والترتيب", () => {
       enabled: true, suggestedAmounts: [2, 5], allowCustom: true,
       minAmount: 0, maxAmount: 100, timing: "checkout",
     },
-    chat: { enabled: true },
+    chat: { enabled: true, maxMessageLength: 500, messagesPerMinute: 12 },
   };
 
   it("يجد المطعم باسم الطبق", () => {
