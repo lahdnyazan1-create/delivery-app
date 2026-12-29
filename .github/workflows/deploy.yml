@@ -184,8 +184,9 @@ jobs:
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
             echo "::error title=فشل النشر::exit $STATUS"
-            grep -iE 'error|permission|denied|403|failed|enable|billing|unauthor' "$LOG" \
-              | sed 's/%/%25/g; s/\r//g' | head -6 | sed 's/^/::error::/'
+            grep -iE 'compilation error|line [0-9]+|permission denied|403|unauthor' "$LOG" \
+              | sed 's/%/%25/g; s/\r//g' | head -4 | sed 's/^/::error title=سبب::/'
+            tail -n 6 "$LOG" | sed 's/%/%25/g; s/\r//g' | sed 's/^/::error title=السجل::/'
             exit $STATUS
           fi
           echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
