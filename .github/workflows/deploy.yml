@@ -30,6 +30,11 @@ on:
           - KEY2
           - Production
           - Preview
+      functions_only:
+        description: 'أسماء دوال محددة (مفصولة بفواصل) — اختياري للتشخيص/النشر الجزئي'
+        type: string
+        required: false
+        default: ''
 
   push:
     tags:
@@ -89,6 +94,14 @@ jobs:
             *) echo "::error::هدف غير معروف"; exit 1 ;;
           esac
           echo "::notice title=الهدف::target = $TARGET — only = $ONLY"
+          # ✅ نشر جزئي اختياري: functions_only=fnA,fnB → functions:fnA,functions:fnB
+          PARTIAL="${{ github.event.inputs.functions_only || '' }}"
+          if [ -n "$PARTIAL" ]; then
+            ONLY=""
+            for FN in $(echo "$PARTIAL" | tr ',' ' '); do
+              ONLY="${ONLY:+$ONLY,}functions:$FN"
+            done
+          fi
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
           echo "only=$ONLY" >> "$GITHUB_OUTPUT"
 
