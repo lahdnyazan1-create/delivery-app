@@ -12,11 +12,13 @@ import { RestaurantMenu } from "@/components/restaurant/RestaurantMenu";
 import { fetchRestaurantPageData } from "@/lib/server-data";
 
 type PageProps = {
-  params: { id: string };
+  // ✅ Next 15: params أصبح Promise في مكوّنات الخادم
+  params: Promise<{ id: string }>;
 };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const data = await fetchRestaurantPageData(params.id);
+  const { id } = await params;
+  const data = await fetchRestaurantPageData(id);
   if (!data) {
     return { title: "مطعم غير موجود" };
   }
@@ -28,6 +30,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   return {
     title: restaurant.name,
     description,
+    alternates: { canonical: `/restaurant/${id}` },
     openGraph: {
       title: restaurant.name,
       description,
@@ -38,11 +41,12 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 }
 
 export default async function RestaurantMenuPage({ params }: PageProps) {
-  const data = await fetchRestaurantPageData(params.id);
+  const { id } = await params;
+  const data = await fetchRestaurantPageData(id);
 
   return (
     <RestaurantMenu
-      id={params.id}
+      id={id}
       initialRestaurant={data?.restaurant ?? null}
       initialDishes={data?.dishes ?? []}
     />

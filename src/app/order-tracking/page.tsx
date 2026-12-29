@@ -13,32 +13,42 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Phone, XCircle, Star } from "lucide-react";
-import { doc, getDoc } from "firebase/firestore";
+import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones, PencilLine, FileText } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { OrderStageTracker } from "@/components/tracking/OrderStageTracker";
 import { RatingDialog } from "@/components/restaurant/RatingDialog";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
-import { db } from "@/lib/firebase";
 import { formatPrice } from "@/constants/currency";
+import { editOrder as editOrderApi } from "@/lib/orders";
 import type { OrderStatus } from "@/types/database";
+import {
+  SUPPORT_WHATSAPP,
+  orderWhatsAppMessage,
+  whatsappUrl,
+} from "@/lib/contact";
 
 const STEPS: OrderStatus[] = [
   "Pending",
   "Accepted",
   "Preparing",
   "Ready",
-  "OutForDelivery",
+  "Assigned",
+  "PickedUp",
+  "OnTheWay",
   "Delivered",
 ];
 
 const STEP_LABELS: Record<OrderStatus, string> = {
+  Scheduled: "طلب مجدول",
   Pending: "قيد الانتظار",
   Accepted: "تم القبول من المطعم",
+  Rejected: "رفض المطعم الطلب",
   Preparing: "قيد التحضير",
   Ready: "جاهز للتوصيل",
-  OutForDelivery: "في الطريق إليك",
+  Assigned: "أُسند لمندوب",
+  PickedUp: "المندوب استلم الطعام",
+  OnTheWay: "في الطريق إليك",
   Delivered: "تم التوصيل",
   Cancelled: "ملغي",
 };
@@ -58,6 +68,10 @@ export default function OrderTrackingPage() {
   // ✅ نافذة التقييم بعد استلام الطلب — تفتح تلقائياً مرة واحدة عند أول
   //    وصول للحالة Delivered بلا ratedAt، ويقدر المستخدم يعود إليها بزر
   const [ratingOpen, setRatingOpen] = useState(false);
+  // ✅ تعديل الطلب بعد إنشائه (عنوان/ملاحظات/جدولة) — بحدود الخادم
+  const [editOpen, setEditOpen] = useState(false);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editForm, setEditForm] = useState({ address: "", notes: "", scheduledFor: "" });
   const ratingPromptShownRef = useRef<string | null>(null);
 
   // ✅ فتح نافذة التقييم تلقائياً فور تسليم الطلب (قبل أن يغادرها المستخدم)
@@ -73,17 +87,15 @@ export default function OrderTrackingPage() {
     }
   }, [activeOrder?.status, activeOrder?.id, activeOrder?.ratedAt]);
 
-  // ✅ جلب هاتف المندوب للاتصال به أثناء التوصيل (قراءة ملف سائق مسموحة
-  //    بالقواعد لأي مستخدم مسجل — استثناء كود الدعوة)
+  // ✅ هاتف المندوب ينسخه الخادم إلى مستند الطلب عند الاستلام، فلا حاجة
+  //    لقراءة ملف المندوب من العميل (كانت القواعد تسمح بقراءة هاتف كل المندوبين).
   useEffect(() => {
-    setCourierPhone(null);
-    const courierId = activeOrder?.courierId;
-    if (activeOrder?.status === "OutForDelivery" && courierId) {
-      getDoc(doc(db, "users", courierId))
-        .then((snap) => setCourierPhone(snap.data()?.phone || null))
-        .catch(() => setCourierPhone(null));
-    }
-  }, [activeOrder?.courierId, activeOrder?.status]);
+    setCourierPhone(
+      activeOrder?.status === "OnTheWay" || activeOrder?.status === "PickedUp"
+        ? activeOrder?.courierPhone || null
+        : null,
+    );
+  }, [activeOrder?.courierPhone, activeOrder?.status]);
 
   // ✅ إلغاء الطلب — الخادم يسمح للزبون صاحب الطلب بالإلغاء قبل التحضير
   const handleCancel = async () => {
@@ -106,6 +118,59 @@ export default function OrderTrackingPage() {
     }
   };
 
+  // ✅ فتح نافذة التعديل بقيم الطلب الحالية
+  const openEdit = () => {
+    if (!activeOrder) return;
+    const scheduled = activeOrder.scheduledFor
+      ? new Date(Number(activeOrder.scheduledFor)).toISOString().slice(0, 16)
+      : "";
+    setEditForm({
+      address: activeOrder.deliveryAddressDetails || activeOrder.deliveryAddress || "",
+      notes: (activeOrder as any).orderNotes || "",
+      scheduledFor: scheduled,
+    });
+    setEditOpen(true);
+  };
+
+  const submitEdit = async () => {
+    if (!activeOrder) return;
+    const payload: {
+      orderId: string;
+      deliveryAddressDetails?: string;
+      orderNotes?: string;
+      scheduledFor?: number | null;
+    } = { orderId: activeOrder.id };
+    const address = editForm.address.trim();
+    if (address.length >= 3 && address !== (activeOrder.deliveryAddressDetails || "")) {
+      payload.deliveryAddressDetails = address;
+    }
+    if ((editForm.notes || "").trim() !== ((activeOrder as any).orderNotes || "")) {
+      payload.orderNotes = editForm.notes.trim();
+    }
+    if (editForm.scheduledFor) {
+      const ms = new Date(editForm.scheduledFor).getTime();
+      if (Number.isFinite(ms)) payload.scheduledFor = ms;
+    }
+    if (
+      payload.deliveryAddressDetails === undefined &&
+      payload.orderNotes === undefined &&
+      payload.scheduledFor === undefined
+    ) {
+      useToastStore.getState().info("لا تغييرات للحفظ");
+      setEditOpen(false);
+      return;
+    }
+    setEditBusy(true);
+    const res = await editOrderApi(payload);
+    setEditBusy(false);
+    if (!res.ok) {
+      useToastStore.getState().error(res.message);
+      return;
+    }
+    useToastStore.getState().success(res.message);
+    setEditOpen(false);
+  };
+
   // ✅ يضمن وجود اشتراك مباشر بالطلبات حتى لو المستخدم فتح هذه الصفحة
   // مباشرة (رابط محفوظ / تحديث الصفحة) بدون المرور بشاشة السلة أولاً
   useEffect(() => {
@@ -118,7 +183,10 @@ export default function OrderTrackingPage() {
   useEffect(() => {
     if (!activeOrder && orders.length > 0) {
       const ongoing = orders.find(
-        (o) => o.status !== "Delivered" && o.status !== "Cancelled",
+        (o) =>
+          o.status !== "Delivered" &&
+          o.status !== "Cancelled" &&
+          o.status !== "Rejected",
       );
       if (ongoing) setActiveOrder(ongoing);
     }
@@ -153,6 +221,33 @@ export default function OrderTrackingPage() {
 
   const stepIndex = STEPS.indexOf(activeOrder.status);
   const isCancelled = activeOrder.status === "Cancelled";
+  const statusHistory = activeOrder.statusHistory || [];
+  const courierWhatsApp = whatsappUrl(
+    activeOrder.courierPhone,
+    orderWhatsAppMessage({
+      orderId: activeOrder.id,
+      restaurantName: activeOrder.restaurantName,
+      statusLabel: STEP_LABELS[activeOrder.status],
+      side: "customer",
+    }),
+  );
+  const supportWhatsApp = whatsappUrl(
+    SUPPORT_WHATSAPP,
+    `مرحباً، أحتاج مساعدة بخصوص طلب #${activeOrder.id.slice(-6)}`,
+  );
+  const historyTime = (at: any): string => {
+    const ms =
+      at && typeof at === "object" && typeof at.toMillis === "function"
+        ? at.toMillis()
+        : typeof at === "number"
+          ? at
+          : null;
+    if (!ms) return "";
+    return new Date(ms).toLocaleString("ar-EG", {
+      dateStyle: "short",
+      timeStyle: "short",
+    });
+  };
 
   return (
     <AppShell hideNav>
@@ -186,6 +281,11 @@ export default function OrderTrackingPage() {
             لم يُنفَّذ هذا الطلب — يمكنك إعادة الطلب من سلتك أو بدء طلب جديد
             وقتما تشاء.
           </p>
+          {activeOrder.cancelReason && (
+            <p className="mt-2 rounded-xl bg-danger/10 px-3 py-2 text-xs font-bold text-danger">
+              سبب الإلغاء: {activeOrder.cancelReason}
+            </p>
+          )}
           <Link
             href="/"
             className="mt-4 inline-flex rounded-2xl bg-primary px-5 py-3 text-sm font-bold text-white"
@@ -195,10 +295,16 @@ export default function OrderTrackingPage() {
         </div>
       ) : (
         <div className="mb-5">
-          <OrderStageTracker status={activeOrder.status} />
+          <OrderStageTracker
+            status={activeOrder.status}
+            scheduledFor={activeOrder.scheduledFor}
+          />
         </div>
       )}
 
+      {!isCancelled &&
+        activeOrder.status !== "Scheduled" &&
+        activeOrder.status !== "Rejected" && (
       <ol className="glass mb-5 space-y-0 rounded-3xl p-4">
         {STEPS.map((step, i) => {
           const done = i <= stepIndex;
@@ -241,6 +347,7 @@ export default function OrderTrackingPage() {
           );
         })}
       </ol>
+        )}
 
       <div className="glass mb-4 rounded-3xl p-4">
         <p className="mb-1 text-sm font-bold">التوصيل إلى</p>
@@ -256,7 +363,7 @@ export default function OrderTrackingPage() {
 
       {/* ✅ إجراءات حسب الحالة: الاتصال بالمندوب أثناء التوصيل + الإلغاء قبل التحضير */}
       <div className="mb-4 flex gap-2">
-        {activeOrder.status === "OutForDelivery" && courierPhone && (
+        {(activeOrder.status === "OnTheWay" || activeOrder.status === "PickedUp") && courierPhone && (
           <a
             href={`tel:${courierPhone}`}
             className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl bg-accent py-3 text-sm font-bold text-white transition active:scale-95"
@@ -264,7 +371,20 @@ export default function OrderTrackingPage() {
             <Phone className="size-4" aria-hidden /> الاتصال بالمندوب
           </a>
         )}
-        {(activeOrder.status === "Pending" || activeOrder.status === "Accepted") && (
+        {(activeOrder.status === "OnTheWay" || activeOrder.status === "PickedUp") && courierWhatsApp && (
+          <a
+            href={courierWhatsApp}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-3 text-sm font-bold text-white transition active:scale-95"
+            title="يفتح واتساب برسالة جاهزة — أنت من يضغط إرسال"
+          >
+            <MessageCircle className="size-4" aria-hidden /> واتساب
+          </a>
+        )}
+        {(activeOrder.status === "Scheduled" ||
+          activeOrder.status === "Pending" ||
+          activeOrder.status === "Accepted") && (
           <button
             type="button"
             onClick={handleCancel}
@@ -273,6 +393,23 @@ export default function OrderTrackingPage() {
           >
             <XCircle className="size-4" aria-hidden />
             {cancelling ? "جارٍ الإلغاء…" : "إلغاء الطلب"}
+          </button>
+        )}
+        {/* ✅ فاتورة قابلة للطباعة من بيانات الخادم */}
+        <Link
+          href={`/invoice/${activeOrder.id}`}
+          className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground transition active:scale-95"
+        >
+          <FileText className="size-4" aria-hidden /> الفاتورة
+        </Link>
+        {/* ✅ تعديل الطلب قبل قبول المطعم — العنوان/الملاحظات/الوقت */}
+        {(activeOrder.status === "Pending" || activeOrder.status === "Scheduled") && (
+          <button
+            type="button"
+            onClick={openEdit}
+            className="no-select touch-target flex flex-1 items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground transition active:scale-95"
+          >
+            <PencilLine className="size-4" aria-hidden /> تعديل الطلب
           </button>
         )}
         {/* ✅ بعد الاستلام: التقييم الحقيقي — يغيب الزر بعد التقييم (ratedAt) */}
@@ -297,6 +434,26 @@ export default function OrderTrackingPage() {
         )}
       </div>
 
+      {statusHistory.length > 0 && (
+        <div className="glass mb-5 rounded-3xl p-4">
+          <p className="mb-3 text-sm font-bold">السجل الزمني للطلب</p>
+          <ol className="space-y-2">
+            {statusHistory.map((event, i) => (
+              <li key={`${event.status}-${i}`} className="flex items-start gap-3">
+                <span className="mt-1 flex size-2 shrink-0 rounded-full bg-accent" />
+                <div>
+                  <p className="text-xs font-bold">{STEP_LABELS[event.status]}</p>
+                  <p className="text-[11px] text-foreground-muted">
+                    {historyTime(event.at)}
+                    {event.reason ? ` · ${event.reason}` : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       <div className="glass rounded-3xl p-4">
         <p className="mb-1 text-sm font-bold">تفاصيل الطلب</p>
         <p className="mb-3 text-xs text-foreground-muted">
@@ -308,8 +465,13 @@ export default function OrderTrackingPage() {
               key={item.dishId || item.id}
               className="flex justify-between text-sm text-foreground-muted"
             >
-              <span>
+              <span className="min-w-0">
                 {item.quantity}× {item.name}
+                {item.selectedAddons && item.selectedAddons.length > 0 && (
+                  <span className="block text-[11px] text-foreground-muted/80">
+                    + {item.selectedAddons.map((a) => a.name).join("، ")}
+                  </span>
+                )}
               </span>
               {/* ✅ سعر البند يشمل الإضافات (يحسبها الخادم) — سابقاً كان
                   مجموع البنود لا يطابق الإجمالي المعروض عند وجود إضافات */}
@@ -332,6 +494,78 @@ export default function OrderTrackingPage() {
       </div>
 
       {/* ✅ نافذة التقييم — تفتح تلقائياً عند الاستلام أو بزر "قيّم طلبك" */}
+      {supportWhatsApp && (
+        <a
+          href={supportWhatsApp}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="no-select touch-target mb-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-glass-border bg-secondary py-3 text-sm font-bold text-foreground-muted"
+        >
+          <Headphones className="size-4" aria-hidden /> تواصل مع الدعم عبر واتساب
+        </a>
+      )}
+
+      {editOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-4 sm:items-center" role="dialog" aria-modal="true">
+          <div className="glass w-full max-w-md rounded-3xl p-5" dir="rtl">
+            <p className="text-sm font-bold">تعديل الطلب #{activeOrder.id.slice(-6)}</p>
+            <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
+              يمكن تعديل العنوان والملاحظات ووقت الجدولة قبل قبول المطعم. لتغيير الأصناف أو
+              المنطقة ألغِ الطلب وأعِد الطلب من جديد (الأسعار والعمولة تُحسب على الخادم).
+            </p>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              تفاصيل العنوان
+              <input
+                value={editForm.address}
+                onChange={(e) => setEditForm({ ...editForm, address: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+                placeholder="الحي، الشارع، رقم البناية، علامة مميزة"
+              />
+            </label>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              ملاحظات للمطعم
+              <textarea
+                value={editForm.notes}
+                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                rows={2}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+                placeholder="بدون بصل، حار قليل…"
+              />
+            </label>
+
+            <label className="mt-3 block text-[11px] font-bold text-foreground-muted">
+              وقت الجدولة (اختياري)
+              <input
+                type="datetime-local"
+                value={editForm.scheduledFor}
+                onChange={(e) => setEditForm({ ...editForm, scheduledFor: e.target.value })}
+                className="mt-1 w-full rounded-xl border border-glass-border bg-secondary px-3 py-2 text-sm text-foreground"
+              />
+            </label>
+
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void submitEdit()}
+                disabled={editBusy}
+                className="flex-1 rounded-2xl bg-primary py-3 text-sm font-bold text-white disabled:opacity-50"
+              >
+                {editBusy ? "جارٍ الحفظ…" : "حفظ التعديل"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditOpen(false)}
+                className="rounded-2xl border border-glass-border px-4 py-3 text-sm font-bold text-foreground-muted"
+              >
+                إلغاء
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <RatingDialog
         orderId={activeOrder.id}
         restaurantName={activeOrder.restaurantName}

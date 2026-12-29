@@ -12,6 +12,7 @@ import {
   collection,
   limit,
   getDocs,
+  getDoc,
   addDoc,
   updateDoc,
   setDoc,
@@ -32,7 +33,29 @@ import {
   UserProfile,
   Zone,
   DriverWallet,
+  OrderBoardEntry,
+  Settlement,
+  normalizeOrderStatus,
 } from "@/types/database";
+
+
+/** ✅ مابر واحد لكل اشتراكات الطلبات: يطبّع الحالة القديمة OutForDelivery. */
+const mapOrderDoc = (doc: any): Order => {
+  const data = doc.data();
+  return {
+    id: doc.id,
+    ...data,
+    status: normalizeOrderStatus(data.status),
+    statusHistory: Array.isArray(data.statusHistory)
+      ? data.statusHistory.map((e: any) => ({
+          ...e,
+          status: normalizeOrderStatus(e?.status),
+        }))
+      : data.statusHistory,
+    createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
+  } as Order;
+};
 
 export const fetchRestaurants = async (): Promise<Restaurant[]> => {
   const snapshot = await getDocs(collection(db, "restaurants"));
@@ -44,6 +67,16 @@ export const fetchRestaurants = async (): Promise<Restaurant[]> => {
 export const fetchDishes = async (): Promise<Dish[]> => {
   const snapshot = await getDocs(collection(db, "dishes"));
   return snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }) as Dish);
+};
+
+// ✅ أطباق مطعم واحد — تضمن اكتمال القائمة بغض النظر عن الحد العالمي
+export const fetchDishesForRestaurant = async (
+  restaurantId: string,
+): Promise<Dish[]> => {
+  const snap = await getDocs(
+    query(collection(db, "dishes"), where("restaurantId", "==", restaurantId)),
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }) as Dish);
 };
 
 export const fetchDrivers = async (): Promise<Driver[]> => {
@@ -75,15 +108,7 @@ export const subscribeOrders = (
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {
@@ -98,14 +123,17 @@ export const subscribeOrders = (
  */
 
 /**
- * ✅ اشتراك خاص بلوحة المندوب: يجلب الطلبات المسندة للمندوب + الطلبات المتاحة (Ready).
+ * ✅ اشتراك لوحة المندوب:
+ *    - q1: الطلبات المسندة إليه فقط (بيانات كاملة — بعد الإسناد).
+ *    - q2: بطاقات orderBoard المتاحة (بلا بيانات زبون).
+ *    - q3: دعوات الأولوية الموجهة إليه من orderBoard.
+ *    لا يقرأ المندوب أي طلب غير مسند إليه من مجموعة orders.
  */
 export const subscribeCourierOrders = (
   courierId: string,
   callback: (orders: Order[]) => void,
+  boardCallback?: (board: OrderBoardEntry[]) => void,
 ): Unsubscribe => {
-  // ✅ حدان لكل استعلام — لوحة المندوب لا تحتاج تاريخاً غير محدود،
-  //    واستعلام Ready كان يراكم الطلبات العالقة إلى ما لا نهاية
   const q1 = query(
     collection(db, "orders"),
     where("courierId", "==", courierId),
@@ -114,79 +142,62 @@ export const subscribeCourierOrders = (
   );
 
   const q2 = query(
-    collection(db, "orders"),
+    collection(db, "orderBoard"),
     where("status", "==", "Ready"),
+    where("available", "==", true),
     orderBy("createdAt", "desc"),
     limit(50),
   );
 
-  // ✅ دعوات الأولوية: بدونه لا تصل دعوة سائق مفضل أبداً لطلبات لم تصر
-  //    Ready بعد — فتنقضي مهلة الـ 5 دقائق بصمت والطلب يتحرر للمندوبين
-  //    الآخرين دون علم السائق المدعو (الفهرس preferredCourierId موجود)
   const q3 = query(
-    collection(db, "orders"),
+    collection(db, "orderBoard"),
     where("preferredCourierId", "==", courierId),
     orderBy("createdAt", "desc"),
     limit(10),
   );
 
-  let orders1: Order[] = [];
-  let orders2: Order[] = [];
-  let orders3: Order[] = [];
+  let board2: OrderBoardEntry[] = [];
+  let board3: OrderBoardEntry[] = [];
 
-  const emit = () => {
-    const combined = [...orders1, ...orders2, ...orders3];
-    const unique = Array.from(new Map(combined.map((o) => [o.id, o])).values());
+  const mapBoard = (docSnap: any): OrderBoardEntry => {
+    const data = docSnap.data();
+    return {
+      id: docSnap.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt || 0,
+      readyAt: data.readyAt?.toMillis?.() || data.readyAt || null,
+      updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt || 0,
+    } as OrderBoardEntry;
+  };
+
+  const emitBoard = () => {
+    if (!boardCallback) return;
+    const unique = Array.from(
+      new Map([...board2, ...board3].map((b) => [b.id, b])).values(),
+    );
     unique.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-    callback(unique);
+    boardCallback(unique);
   };
 
   const unsub1 = onSnapshot(q1, (snapshot) => {
-    orders1 = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-        updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-      } as Order;
-    });
-    emit();
+    callback(snapshot.docs.map(mapOrderDoc));
   }, (error) => {
-    // ✅ كان الاستعلامان بلا معالج أخطاء — فشل الصلاحيات يبتلع بصمت
     console.error("Courier orders (assigned) subscription error:", error);
+    callback([]);
   });
 
   const unsub2 = onSnapshot(q2, (snapshot) => {
-    orders2 = snapshot.docs
-      .map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      })
-      .filter((o) => !o.courierId);
-    emit();
+    board2 = snapshot.docs.map(mapBoard);
+    emitBoard();
   }, (error) => {
-    console.error("Courier orders (ready) subscription error:", error);
+    console.error("Courier order board (available) subscription error:", error);
   });
 
   const unsub3 = onSnapshot(q3, (snapshot) => {
-    orders3 = snapshot.docs.map((doc) => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-        updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-      } as Order;
-    });
-    emit();
+    board3 = snapshot.docs.map(mapBoard);
+    emitBoard();
   }, (error) => {
-    console.error("Courier invites subscription error:", error);
+    console.error("Courier order board (invites) subscription error:", error);
   });
 
   return () => {
@@ -196,25 +207,16 @@ export const subscribeCourierOrders = (
   };
 };
 
-
 export const subscribeAllOrders = (
   callback: (orders: Order[]) => void,
 ): Unsubscribe => {
-  // ✅ حد 100 — بث كامل مجموعة orders حياً كان يكلف ويعيد إرسال كل شيء
-  //    مع كل كتابة؛ لوحة الأدمن تحتاج الأحدث فقط (Pagination لاحقاً)
-  const q = query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(100));
+  // ✅ حد 500 (قابل للضبط) — الإحصاءات المالية كانت تُحسب من آخر 100 طلب فقط
+  const maxOrders = Number(process.env.NEXT_PUBLIC_MAX_LIVE_ORDERS) || 500;
+  const q = query(collection(db, "orders"), orderBy("createdAt", "desc"), limit(maxOrders));
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {
@@ -240,15 +242,7 @@ export const subscribeRestaurantOrders = (
   return onSnapshot(
     q,
     (snapshot) => {
-      const orders = snapshot.docs.map((doc) => {
-        const data = doc.data();
-        return {
-          id: doc.id,
-          ...data,
-          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-          updatedAt: data.updatedAt?.toMillis?.() || data.updatedAt,
-        } as Order;
-      });
+      const orders = snapshot.docs.map(mapOrderDoc);
       callback(orders);
     },
     (error) => {
@@ -322,6 +316,46 @@ export const toggleRestaurantActive = async (
   await updateDoc(ref, { active });
 };
 
+/** ✅ إيقاف/استئناف استقبال الطلبات دون إخفاء المطعم من القائمة */
+export const setRestaurantAcceptingOrders = async (
+  restaurantId: string,
+  acceptingOrders: boolean,
+) => {
+  await updateDoc(doc(db, "restaurants", restaurantId), {
+    acceptingOrders,
+    updatedAt: serverTimestamp(),
+  });
+};
+
+/** ✅ ساعات عمل المطعم — null يعني بلا قيود */
+export const setRestaurantOpeningHours = async (
+  restaurantId: string,
+  openingHours: import("@/types/database").OpeningHours | null,
+) => {
+  await updateDoc(doc(db, "restaurants", restaurantId), {
+    openingHours,
+    updatedAt: serverTimestamp(),
+  });
+};
+
+/** ✅ عمولة المطعم في مستند خاص (غير مقروء للعامة) */
+export const setRestaurantCommission = async (
+  restaurantId: string,
+  commissionPercent: number,
+) => {
+  const pct = Math.min(100, Math.max(0, Number(commissionPercent) || 0));
+  await setDoc(
+    doc(db, "restaurantSettings", restaurantId),
+    { commissionPercent: pct, updatedAt: serverTimestamp() },
+    { merge: true },
+  );
+};
+
+export const fetchRestaurantSettings = async (restaurantId: string) => {
+  const snap = await getDoc(doc(db, "restaurantSettings", restaurantId));
+  return snap.exists() ? snap.data() : null;
+};
+
 export const addDish = async (dish: Omit<Dish, "id">): Promise<string> => {
   const ref = await addDoc(collection(db, "dishes"), dish);
   return ref.id;
@@ -378,9 +412,24 @@ export const updateDriver = async (
 export const setUserRole = async (
   uid: string,
   role: UserProfile["role"],
+  restaurantId?: string | null,
 ) => {
   const ref = doc(db, "users", uid);
-  await updateDoc(ref, { role, updatedAt: serverTimestamp() });
+  await updateDoc(ref, {
+    role,
+    ...(role === "staff" ? { restaurantId: restaurantId || null } : {}),
+    updatedAt: serverTimestamp(),
+  });
+};
+
+export const setUserRestaurant = async (
+  uid: string,
+  restaurantId: string | null,
+) => {
+  await updateDoc(doc(db, "users", uid), {
+    restaurantId: restaurantId || null,
+    updatedAt: serverTimestamp(),
+  });
 };
 
 // ✅ إنشاء/تحديث بروفايل سائق بمعرّف مطابق تماماً لـ uid حساب المستخدم
@@ -523,10 +572,30 @@ export const fetchAllRatings = async (limitCount = 100): Promise<RatingDoc[]> =>
 export const addPromoCode = async (
   code: string,
   percentOff: number,
+  options?: {
+    discountType?: "percent" | "fixed";
+    amountOff?: number;
+    minOrder?: number;
+    maxDiscount?: number;
+    maxUses?: number;
+    firstOrderOnly?: boolean;
+    restaurantIds?: string[];
+    zoneIds?: string[];
+  },
 ): Promise<void> => {
   const ref = doc(db, "promoCodes", code.trim().toUpperCase());
   await setDoc(ref, {
     percentOff: Number(percentOff),
+    discountType: options?.discountType || "percent",
+    amountOff: Math.max(0, Number(options?.amountOff) || 0),
+    minOrder: Math.max(0, Number(options?.minOrder) || 0),
+    maxDiscount: Math.max(0, Number(options?.maxDiscount) || 0),
+    maxUses: Math.max(0, Number(options?.maxUses) || 0),
+    firstOrderOnly: options?.firstOrderOnly === true,
+    restaurantIds: Array.isArray(options?.restaurantIds) ? options.restaurantIds : [],
+    zoneIds: Array.isArray(options?.zoneIds) ? options.zoneIds : [],
+    usageCount: 0,
+    totalDiscount: 0,
     active: true,
     createdAt: serverTimestamp(),
   });
@@ -534,7 +603,18 @@ export const addPromoCode = async (
 
 export const updatePromoCode = async (
   code: string,
-  data: Partial<{ percentOff: number; active: boolean }>,
+  data: Partial<{
+    percentOff: number;
+    active: boolean;
+    discountType: "percent" | "fixed";
+    amountOff: number;
+    minOrder: number;
+    maxDiscount: number;
+    maxUses: number;
+    firstOrderOnly: boolean;
+    restaurantIds: string[];
+    zoneIds: string[];
+  }>,
 ) => {
   const ref = doc(db, "promoCodes", code);
   await updateDoc(ref, { ...data, updatedAt: serverTimestamp() });
@@ -629,4 +709,41 @@ export const updateBanner = async (
 export const deleteBannerDoc = async (bannerId: string) => {
   const { deleteDoc } = await import("firebase/firestore");
   await deleteDoc(doc(db, "banners", bannerId));
+};
+
+
+/** ✅ دفتر الحركات المالي — للأدمن فقط (القواعد تمنع غيره) */
+export const fetchLedger = async (max = 500): Promise<any[]> => {
+  const snap = await getDocs(
+    query(collection(db, "ledger"), orderBy("createdAt", "desc"), limit(max)),
+  );
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    };
+  });
+};
+
+/** ✅ سجل التسويات — للأدمن فقط */
+export const fetchSettlements = async (max = 200): Promise<Settlement[]> => {
+  const snap = await getDocs(
+    query(collection(db, "settlements"), orderBy("createdAt", "desc"), limit(max)),
+  );
+  return snap.docs.map((d) => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+    } as Settlement;
+  });
+};
+
+/** ✅ محافظ المطاعم (مستحقات) — للأدمن فقط */
+export const fetchRestaurantWallets = async (): Promise<any[]> => {
+  const snap = await getDocs(collection(db, "restaurantWallets"));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 };

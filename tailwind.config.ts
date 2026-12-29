@@ -36,7 +36,7 @@ const config: Config = {
         // 🎨 هوية دُغْري: Poppins للنص اللاتيني (خط الجسم في دليل الهوية)
         //    والقاهرة للنص العربي — الترتيب مهم: محارف Poppins لاتينية فقط
         //    فيسقط النص العربي تلقائياً إلى القاهرة التالية في المكدس.
-        sans: ["var(--font-poppins)", "var(--font-cairo)", "ui-sans-serif", "sans-serif"],
+        sans: ["var(--font-cairo)", "var(--font-poppins)", "ui-sans-serif", "system-ui", "sans-serif"],
       },
     },
   },

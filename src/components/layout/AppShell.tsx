@@ -4,6 +4,7 @@
 import { usePathname } from "next/navigation";
 import { BottomNav } from "@/components/layout/BottomNav";
 import { Header } from "@/components/layout/Header";
+import { MaintenanceBanner } from "@/components/layout/MaintenanceBanner";
 
 type AppShellProps = {
   children: React.ReactNode;
@@ -34,8 +35,14 @@ export function AppShell({
 
   return (
     <div className="app-gradient relative mx-auto flex min-h-dvh w-full max-w-lg flex-col">
+      <a href="#main-content" className="skip-link">
+        تخطَّ إلى المحتوى الرئيسي
+      </a>
       {!shouldHideHeader && <Header />}
+      {!shouldHideHeader && <MaintenanceBanner />}
       <main
+        id="main-content"
+        tabIndex={-1}
         className={`flex flex-1 flex-col px-4 pt-4 ${
           shouldHideNav ? "pb-8" : "pb-28"
         }`}

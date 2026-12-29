@@ -17,7 +17,8 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Clock, Star } from "lucide-react";
+import { isWithinOpeningHours } from "@/lib/openingHours";
+import { ArrowLeft, Clock, Heart, Star } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { LivingCard } from "@/components/menu/LivingCard";
@@ -26,6 +27,8 @@ import { CategoryBar } from "@/components/restaurant/CategoryBar";
 import { RestaurantRatings } from "@/components/restaurant/RestaurantRatings";
 import type { Dish, Restaurant } from "@/types/database";
 import { useAppStore } from "@/store/useAppStore";
+import { fetchDishesForRestaurant } from "@/lib/firestore";
+import { useToastStore } from "@/store/useToastStore";
 
 type RestaurantMenuProps = {
   id: string;
@@ -36,7 +39,13 @@ type RestaurantMenuProps = {
 export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [] }: RestaurantMenuProps) {
   const router = useRouter();
 
-  const { getRestaurant, getDishesByRestaurant } = useAppStore();
+  const {
+    getRestaurant,
+    getDishesByRestaurant,
+    user,
+    isAuthenticated,
+    toggleFavoriteRestaurant,
+  } = useAppStore();
 
   // ✅ حالة لفتح وإغلاق نافذة تفاصيل المنتج
   const [selectedDish, setSelectedDish] = useState<Dish | null>(null);
@@ -49,7 +58,30 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
   const restaurant = liveRestaurant ?? initialRestaurant;
 
   const liveMenu = getDishesByRestaurant(id);
-  const menu = liveMenu.length > 0 ? liveMenu : initialDishes;
+
+  // ✅ جلب أطباق هذا المطعم تحديداً مرة واحدة — يضمن اكتمال القائمة حتى لو
+  //    تجاوز عدد الأطباق الحد الأعلى للاشتراك العالمي.
+  const [remoteDishes, setRemoteDishes] = useState<Dish[]>([]);
+  useEffect(() => {
+    let alive = true;
+    fetchDishesForRestaurant(id)
+      .then((list) => {
+        if (alive) setRemoteDishes(list);
+      })
+      .catch((err) => console.warn("[menu] تعذّر جلب أطباق المطعم:", err));
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  // دمج المصادر مع تفضيل الحيّة (availability/السعر) ثم الجلب ثم SSR
+  const menu = useMemo(() => {
+    const byId = new Map<string, Dish>();
+    for (const dish of [...initialDishes, ...remoteDishes, ...liveMenu]) {
+      byId.set(dish.id, dish);
+    }
+    return Array.from(byId.values());
+  }, [initialDishes, remoteDishes, liveMenu]);
 
   // ✅ ترتيب الفئات: حسب أقدم طبق في كل فئة (createdAt) — يطابق الترتيب
   //    الذي بُني به المطبخ بدل الترتيب العشوائي لوثائق Firestore، ويسقط
@@ -147,12 +179,43 @@ export function RestaurantMenu({ id, initialRestaurant = null, initialDishes = [
             >
               {restaurant.name.slice(0, 1)}
             </div>
-            <h1 className="text-2xl font-extrabold text-foreground">
-              {restaurant.name}
-            </h1>
-            {!restaurant.active && (
+            <div className="flex items-start justify-between gap-3">
+              <h1 className="text-2xl font-extrabold text-foreground">
+                {restaurant.name}
+              </h1>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!isAuthenticated) {
+                    useToastStore.getState().info("سجّل الدخول لحفظ المطعم في المفضلة");
+                    return;
+                  }
+                  const r = await toggleFavoriteRestaurant(restaurant.id);
+                  if (!r.ok) useToastStore.getState().error(r.message || "تعذّر التحديث");
+                }}
+                className={`flex size-10 shrink-0 items-center justify-center rounded-xl bg-foreground/5 ${
+                  user?.favoriteRestaurants?.includes(restaurant.id)
+                    ? "text-primary"
+                    : "text-foreground-muted"
+                }`}
+                aria-label="المفضلة"
+              >
+                <Heart
+                  className={`size-5 ${
+                    user?.favoriteRestaurants?.includes(restaurant.id) ? "fill-current" : ""
+                  }`}
+                />
+              </button>
+            </div>
+            {(!restaurant.active ||
+              restaurant.acceptingOrders === false ||
+              !isWithinOpeningHours(restaurant.openingHours)) && (
               <p className="mt-2 rounded-xl bg-primary/15 px-3 py-2 text-sm font-bold text-primary">
-                هذا المطعم مغلق حالياً
+                {!restaurant.active
+                  ? "هذا المطعم مغلق حالياً"
+                  : restaurant.acceptingOrders === false
+                    ? "المطعم أوقف استقبال الطلبات مؤقتاً — تستطيع تصفح القائمة الآن"
+                    : "خارج ساعات العمل — تستطيع تصفح القائمة الآن"}
               </p>
             )}
             <p className="mt-1 text-sm text-foreground-muted">

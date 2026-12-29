@@ -12,6 +12,8 @@ import {
   toggleRestaurantActive as toggleRestaurantActiveFirestore,
   updateRestaurant as updateRestaurantFirestore,
   deleteRestaurant,
+  setRestaurantCommission,
+  fetchRestaurantSettings,
 } from "@/lib/firestore";
 import { ImageUploader } from "@/components/ui/ImageUploader";
 import { inputClass, labelClass } from "./shared";
@@ -23,6 +25,7 @@ const emptyForm = {
   etaMinutes: 30,
   address: "",
   image: "",
+  commissionPercent: 0,
 };
 
 export function RestaurantsTab() {
@@ -45,7 +48,7 @@ export function RestaurantsTab() {
     }
   };
 
-  const startEditRestaurant = (rest: Restaurant) => {
+  const startEditRestaurant = async (rest: Restaurant) => {
     setEditingRestaurantId(rest.id);
     setRestForm({
       name: rest.name,
@@ -54,7 +57,17 @@ export function RestaurantsTab() {
       etaMinutes: Number(rest.etaMinutes ?? 30),
       address: rest.address || "",
       image: rest.image || "",
+      commissionPercent: 0,
     });
+    try {
+      const settings = await fetchRestaurantSettings(rest.id);
+      setRestForm((f) => ({
+        ...f,
+        commissionPercent: Number(settings?.commissionPercent ?? 0),
+      }));
+    } catch (e) {
+      console.warn("restaurant settings", e);
+    }
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
@@ -82,6 +95,10 @@ export function RestaurantsTab() {
         if (restForm.image) payload.image = restForm.image;
         else payload.image = "";
         await updateRestaurantFirestore(editingRestaurantId, payload);
+        await setRestaurantCommission(
+          editingRestaurantId,
+          restForm.commissionPercent,
+        );
         useToastStore.getState().success("تم حفظ التعديلات");
         resetRestForm();
         return;
@@ -100,7 +117,10 @@ export function RestaurantsTab() {
       };
       if (restForm.image) newRest.image = restForm.image;
 
-      await addRestaurantFirestore(newRest);
+      const newId = await addRestaurantFirestore(newRest);
+      if (Number(restForm.commissionPercent) > 0) {
+        await setRestaurantCommission(newId, restForm.commissionPercent);
+      }
       resetRestForm();
       useToastStore.getState().success("تمت إضافة المطعم");
     } catch (error: any) {
@@ -217,6 +237,27 @@ export function RestaurantsTab() {
                 className={inputClass}
               />
             </div>
+          </div>
+          <div>
+            <label className={labelClass}>عمولة المنصة (%)</label>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step="0.5"
+              value={restForm.commissionPercent}
+              onChange={(e) =>
+                setRestForm({
+                  ...restForm,
+                  commissionPercent: Number(e.target.value),
+                })
+              }
+              className={inputClass}
+            />
+            <p className="mt-1 text-[10px] text-foreground-muted">
+              تُحسب من صافي الطعام بعد الخصم. 0 = بلا عمولة. تُثبَّت على كل
+              طلب عند التسليم ولا تتأثر بتغييرها لاحقاً.
+            </p>
           </div>
           <div>
             <label className={labelClass}>العنوان</label>

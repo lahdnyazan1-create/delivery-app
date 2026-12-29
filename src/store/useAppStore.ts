@@ -35,6 +35,8 @@ export const useAppStore = () => {
   const initAuthListener = useAuthStore((s) => s.initAuthListener);
   const updateUserProfile = useAuthStore((s) => s.updateUserProfile);
   const updateUserLocation = useAuthStore((s) => s.updateUserLocation);
+  const toggleFavoriteRestaurant = useAuthStore((s) => s.toggleFavoriteRestaurant);
+  const toggleFavoriteDish = useAuthStore((s) => s.toggleFavoriteDish);
   const completeOnboarding = useAuthStore((s) => s.completeOnboarding);
 
   // ---------------- Data ----------------
@@ -73,6 +75,7 @@ export const useAppStore = () => {
 
   // ---------------- Orders ----------------
   const orders = useOrderStore((s) => s.orders);
+  const availableOrders = useOrderStore((s) => s.availableOrders);
   const activeOrder = useOrderStore((s) => s.activeOrder);
   const subscribeToOrders = useOrderStore((s) => s.subscribeToOrders);
   const unsubscribeFromOrders = useOrderStore((s) => s.unsubscribeFromOrders);
@@ -94,6 +97,8 @@ export const useAppStore = () => {
     initAuthListener,
     updateUserProfile,
     updateUserLocation,
+    toggleFavoriteRestaurant,
+    toggleFavoriteDish,
     completeOnboarding,
 
     // Data Module
@@ -132,6 +137,7 @@ export const useAppStore = () => {
 
     // Orders Module
     orders,
+    availableOrders,
     activeOrder,
     subscribeToOrders,
     unsubscribeFromOrders,
@@ -141,7 +147,10 @@ export const useAppStore = () => {
      * (اختارهما المستخدم مسبقاً في شاشة السلة عبر setSelectedZoneId /
      * setDeliveryAddressDetails). يمكن تمرير paymentMethod اختيارياً فقط.
      */
-    placeOrder: async (paymentMethod?: PaymentMethod) => {
+    placeOrder: async (
+      paymentMethod?: PaymentMethod,
+      scheduledFor?: number | null,
+    ) => {
       if (!selectedZoneId) {
         return { ok: false, message: "يرجى اختيار منطقة التوصيل" };
       }
@@ -161,6 +170,13 @@ export const useAppStore = () => {
         // لزيادة موثوقية الموقع لدى المندوب، دون إجبار المستخدم على أي خطوة إضافية
         customerLat: user?.lat ?? null,
         customerLng: user?.lng ?? null,
+        idempotencyKey: useCartStore.getState().getCheckoutKey({
+          scheduledFor: scheduledFor ?? null,
+          paymentMethod,
+          customerLat: user?.lat ?? null,
+          customerLng: user?.lng ?? null,
+        }),
+        scheduledFor: scheduledFor ?? null,
       });
       if (result.ok) {
         clearCart();

@@ -17,6 +17,7 @@ import {
 } from "firebase/firestore";
 import { fetchDrivers, fetchPromoCodes } from "@/lib/firestore";
 import { useAuthStore } from "./useAuthStore";
+import { isFullAdminRole } from "@/lib/roles";
 
 interface DataState {
   restaurants: Restaurant[];
@@ -37,6 +38,12 @@ interface DataState {
   getDishesByRestaurant: (restaurantId: string) => Dish[];
   getZone: (zoneId: string) => Zone | undefined;
 }
+
+// ✅ حدود قابلة للضبط عبر متغيرات البيئة بدل أرقام ثابتة
+const LIVE_LIMITS = {
+  restaurants: Number(process.env.NEXT_PUBLIC_MAX_LIVE_RESTAURANTS) || 200,
+  dishes: Number(process.env.NEXT_PUBLIC_MAX_LIVE_DISHES) || 1000,
+};
 
 export const useDataStore = create<DataState>((set, get) => ({
   restaurants: [],
@@ -73,7 +80,10 @@ export const useDataStore = create<DataState>((set, get) => ({
     const unsubs: Unsubscribe[] = [];
 
     try {
-      const restaurantsQuery = query(collection(db, "restaurants"), limit(50));
+      const restaurantsQuery = query(
+        collection(db, "restaurants"),
+        limit(LIVE_LIMITS.restaurants),
+      );
       unsubs.push(
         onSnapshot(
           restaurantsQuery,
@@ -87,7 +97,10 @@ export const useDataStore = create<DataState>((set, get) => ({
         ),
       );
 
-      const dishesQuery = query(collection(db, "dishes"), limit(200));
+      const dishesQuery = query(
+        collection(db, "dishes"),
+        limit(LIVE_LIMITS.dishes),
+      );
       unsubs.push(
         onSnapshot(
           dishesQuery,
@@ -161,7 +174,7 @@ export const useDataStore = create<DataState>((set, get) => ({
     //    فالاستدعاء لكل عميل كان يولّد permission-denied بلا داعٍ)،
     //    وكل استدعاء مستقل بمعالجة خطأ خاصة به لا يجهض شيئاً آخر.
     const role = useAuthStore.getState().user?.role;
-    if (role === "admin") {
+    if (isFullAdminRole(role)) {
       fetchDrivers()
         .then((drivers) => set({ drivers }))
         .catch((err) => {

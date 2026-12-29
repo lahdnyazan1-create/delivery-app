@@ -7,25 +7,29 @@ import { UserRole } from "@/types/database";
 
 interface RequireRoleProps {
   children: React.ReactNode;
-  role: UserRole;
+  /** الدور الوحيد المطلوب (للوحات المطعم/المندوب). */
+  role?: UserRole;
+  /** قائمة أدوار مسموحة (لوحة الإدارة متعددة الأدوار). */
+  roles?: UserRole[];
 }
 
-export function RequireRole({ children, role }: RequireRoleProps) {
+export function RequireRole({ children, role, roles }: RequireRoleProps) {
   const router = useRouter();
   const { user, isAuthenticated, authReady } = useAppStore();
   const [isAuthorized, setIsAuthorized] = useState(false);
 
   useEffect(() => {
     if (!authReady) return; // ⏳ ما زلنا نتحقق من الجلسة المحفوظة، لا نقرر شيئاً بعد
+    const allowedRoles = roles || (role ? [role] : []);
 
     if (!isAuthenticated) {
       router.replace("/login");
-    } else if (user?.role !== role) {
+    } else if (!allowedRoles.includes(user?.role as UserRole)) {
       router.replace("/");
     } else {
       setIsAuthorized(true);
     }
-  }, [authReady, user, isAuthenticated, role, router]);
+  }, [authReady, user, isAuthenticated, role, roles, router]);
 
   if (!isAuthorized) {
     return (

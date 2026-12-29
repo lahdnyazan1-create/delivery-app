@@ -2,6 +2,5 @@ User-agent: *
 Allow: /
 Disallow: /admin
 Disallow: /driver
-Disallow: /restaurant
 
 Sitemap: https://daghri.app/sitemap.xml

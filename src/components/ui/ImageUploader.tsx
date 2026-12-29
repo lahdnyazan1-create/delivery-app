@@ -30,6 +30,22 @@ type ImageUploaderProps = {
 
 const MAX_SIZE_MB = 15;
 
+// نطاقات الصور المسموحة في next.config (remotePatterns).
+const ALLOWED_IMAGE_HOSTS = [
+  /^(.+\.)?firebasestorage\.app$/i,
+  /^firebasestorage\.googleapis\.com$/i,
+  /^(.+\.)?googleusercontent\.com$/i,
+];
+
+function isAllowedImageUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && ALLOWED_IMAGE_HOSTS.some((re) => re.test(url.hostname));
+  } catch {
+    return false;
+  }
+}
+
 export function ImageUploader({
   folder,
   entityId,
@@ -178,7 +194,7 @@ export function ImageUploader({
       {/* ✅ أو رابط صورة خارجي مباشر */}
       <div className="mt-2 space-y-1.5">
         <label className="text-[11px] font-semibold text-foreground-muted">
-          أو رابط صورة مباشر (بدون رفع)
+          أو رابط Firebase Storage مباشر (بدون رفع)
         </label>
         <div className="flex gap-2">
           <input
@@ -193,8 +209,10 @@ export function ImageUploader({
             type="button"
             onClick={() => {
               const url = urlDraft.trim();
-              if (!/^https?:\/\/.+/i.test(url)) {
-                setError("ضع رابطا كاملا يبدأ بـ https://");
+              if (!isAllowedImageUrl(url)) {
+                setError(
+                  "الرابط يجب أن يكون https من Firebase Storage أو Google — أو ارفع الصورة مباشرة",
+                );
                 return;
               }
               setError("");

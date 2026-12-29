@@ -2,6 +2,8 @@
 // تبويب "الطلبات" — متابعة حية + إسناد سائق + تغيير حالة + إلغاء
 "use client";
 
+import { useMemo, useState } from "react";
+import { Search } from "lucide-react";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { STATUS_LABELS_AR as STATUS_LABELS } from "@/constants/orderStatuses";
@@ -10,8 +12,36 @@ import { formatPrice } from "@/constants/currency";
 import { statusBadgeClass } from "./shared";
 
 export function OrdersTab() {
-  const { orders, drivers, updateOrderStatus, assignDriverToOrder } =
+  const { orders, drivers, restaurants, updateOrderStatus, assignDriverToOrder } =
     useAppStore();
+
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [restaurantFilter, setRestaurantFilter] = useState("all");
+  const [dateFilter, setDateFilter] = useState<"all" | "today" | "week">("all");
+
+  const filteredOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const from =
+      dateFilter === "today"
+        ? startOfToday.getTime()
+        : dateFilter === "week"
+          ? Date.now() - 7 * 24 * 60 * 60 * 1000
+          : 0;
+    return orders.filter((o) => {
+      if (statusFilter !== "all" && o.status !== statusFilter) return false;
+      if (restaurantFilter !== "all" && o.restaurantId !== restaurantFilter) return false;
+      if ((o.createdAt || 0) < from) return false;
+      if (!q) return true;
+      return (
+        o.id.toLowerCase().includes(q) ||
+        (o.customerName || "").toLowerCase().includes(q) ||
+        (o.customerPhone || "").includes(q)
+      );
+    });
+  }, [orders, search, statusFilter, restaurantFilter, dateFilter]);
 
   const handleAssignDriver = async (orderId: string, driverId: string) => {
     // ✅ حارس ضد الخيار الفارغ — سابقاً كان يرسل targetDriverId:"" للخادم
@@ -53,13 +83,63 @@ export function OrdersTab() {
   return (
     <div className="space-y-4">
       <h2 className="mb-4 text-xl font-bold">متابعة الطلبات المباشرة</h2>
-      {orders.length === 0 ? (
+
+      <div className="glass mb-4 grid gap-2 rounded-2xl p-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="relative">
+          <Search className="pointer-events-none absolute right-3 top-1/2 size-4 -translate-y-1/2 text-foreground-muted" />
+          <input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="رقم الطلب/اسم/هاتف"
+            className="w-full rounded-xl border border-glass-border bg-secondary py-2 pr-9 pl-3 text-xs"
+          />
+        </div>
+        <select
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="rounded-xl border border-glass-border bg-secondary px-3 py-2 text-xs"
+        >
+          <option value="all">كل الحالات</option>
+          {Object.entries(STATUS_LABELS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <select
+          value={restaurantFilter}
+          onChange={(e) => setRestaurantFilter(e.target.value)}
+          className="rounded-xl border border-glass-border bg-secondary px-3 py-2 text-xs"
+        >
+          <option value="all">كل المطاعم</option>
+          {restaurants.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        <select
+          value={dateFilter}
+          onChange={(e) => setDateFilter(e.target.value as "all" | "today" | "week")}
+          className="rounded-xl border border-glass-border bg-secondary px-3 py-2 text-xs"
+        >
+          <option value="all">كل التواريخ</option>
+          <option value="today">اليوم</option>
+          <option value="week">آخر 7 أيام</option>
+        </select>
+      </div>
+
+      <p className="mb-3 text-xs text-foreground-muted">
+        المعروض {filteredOrders.length} من {orders.length} (آخر 500 طلب).
+      </p>
+
+      {filteredOrders.length === 0 ? (
         <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
           لا يوجد طلبات حالية
         </div>
       ) : (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {orders.map((order) => (
+          {filteredOrders.map((order) => (
             <div
               key={order.id}
               className="glass space-y-4 rounded-2xl p-5"
@@ -104,6 +184,29 @@ export function OrdersTab() {
                     order.deliveryAddress ||
                     "—"}
                 </p>
+                {order.scheduledFor != null && (
+                  <p className="rounded-lg bg-amber-500/10 px-2 py-1 text-xs font-bold text-amber-500">
+                    🗓️ مجدول للتوصيل:{" "}
+                    {new Date(order.scheduledFor).toLocaleString("ar-EG")}
+                  </p>
+                )}
+                {/* ✅ مخاطر الجدولة: تُحسب خادمياً ولا تمنع الطلب — للمراجعة فقط */}
+                {(order.riskScore ?? 0) >= 30 && (
+                  <p
+                    className="rounded-lg bg-danger/10 px-2 py-1 text-[11px] font-bold text-danger"
+                    title={(order.riskFlags || []).join(" · ")}
+                  >
+                    ⚠️ مخاطر {order.riskScore} — {(order.riskFlags || [])[0] || "يحتاج مراجعة"}
+                    {(order.riskFlags || []).length > 1
+                      ? ` (+${(order.riskFlags || []).length - 1})`
+                      : ""}
+                  </p>
+                )}
+                {(order.editCount ?? 0) > 0 && (
+                  <p className="text-[11px] text-foreground-muted">
+                    عُدّل {order.editCount} مرة بعد الإنشاء
+                  </p>
+                )}
                 {/* ✅ اسم المندوب بدل UID الخام — القائمة محملة في نفس التبويب */}
                 <p>
                   <span className="text-foreground-muted">
@@ -131,6 +234,11 @@ export function OrdersTab() {
                       </span>
                       <span>{formatPrice(item.price * item.quantity)}</span>
                     </div>
+                    {item.selectedAddons && item.selectedAddons.length > 0 && (
+                      <span className="text-[10px] text-foreground-muted">
+                        ➕ {item.selectedAddons.map((a) => a.name).join("، ")}
+                      </span>
+                    )}
                     {item.notes && (
                       <span className="text-[10px] text-amber-500 mt-0.5">
                         📝 {item.notes}
@@ -179,7 +287,9 @@ export function OrdersTab() {
                     <option value={order.status}>
                       {STATUS_LABELS[order.status]} (الحالي)
                     </option>
-                    {(STATUS_TRANSITIONS[order.status] || []).map(
+                    {(STATUS_TRANSITIONS[order.status] || [])
+                      .filter((s) => s !== "Assigned")
+                      .map(
                       (s) => (
                         <option key={s} value={s}>
                           {STATUS_LABELS[s]}

@@ -10,17 +10,30 @@ import { useToastStore } from "@/store/useToastStore";
 import { requestCourierForOrder } from "@/lib/orders";
 import { playSound, triggerHaptic } from "@/lib/sound-haptics";
 import { STATUS_LABELS_AR } from "@/constants/orderStatuses";
-import { subscribeRestaurantOrders } from "@/lib/firestore";
+import { subscribeRestaurantOrders, setRestaurantAcceptingOrders } from "@/lib/firestore";
 import { formatPrice } from "@/constants/currency";
+import { MenuManager } from "@/components/vendor/MenuManager";
+import { VendorFinance } from "@/components/vendor/VendorFinance";
+import { OpeningHoursEditor } from "@/components/vendor/OpeningHoursEditor";
+import { isWithinOpeningHours } from "@/lib/openingHours";
 import type { Order, OrderStatus } from "@/types/database";
 
 function VendorDashboardContent() {
   const router = useRouter();
-  const { user, logoutUser, restaurants, updateOrderStatus, toggleRestaurantActive } = useAppStore();
+  const { user, logoutUser, restaurants, updateOrderStatus } = useAppStore();
 
-  const myRestaurant = useMemo(() => restaurants.find((r) => r.ownerId === user?.uid), [restaurants, user]);
+  const myRestaurant = useMemo(
+    () =>
+      restaurants.find(
+        (r) =>
+          r.ownerId === user?.uid ||
+          (user?.role === "staff" && r.id === user?.restaurantId),
+      ),
+    [restaurants, user],
+  );
+  const canViewFinance = user?.role !== "staff";
   const [orders, setOrders] = useState<Order[]>([]);
-  const [tab, setTab] = useState<"active" | "history">("active");
+  const [tab, setTab] = useState<"active" | "scheduled" | "history" | "menu" | "finance">("active");
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
   const [actingOn, setActingOn] = useState<string | null>(null);
   const [requestingCourierFor, setRequestingCourierFor] = useState<string | null>(null);
@@ -31,9 +44,37 @@ function VendorDashboardContent() {
     return () => unsub();
   }, [myRestaurant?.id]);
 
-  const activeOrders = useMemo(() => orders.filter((o) => o.status !== "Delivered" && o.status !== "Cancelled"), [orders]);
-  const historyOrders = useMemo(() => orders.filter((o) => o.status === "Delivered" || o.status === "Cancelled"), [orders]);
-  const visibleOrders = tab === "active" ? activeOrders : historyOrders;
+  const scheduledOrders = useMemo(
+    () => orders.filter((o) => o.status === "Scheduled"),
+    [orders],
+  );
+  const activeOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status !== "Scheduled" &&
+          o.status !== "Delivered" &&
+          o.status !== "Rejected" &&
+          o.status !== "Cancelled",
+      ),
+    [orders],
+  );
+  const historyOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.status === "Delivered" ||
+          o.status === "Rejected" ||
+          o.status === "Cancelled",
+      ),
+    [orders],
+  );
+  const visibleOrders =
+    tab === "active"
+      ? activeOrders
+      : tab === "scheduled"
+        ? scheduledOrders
+        : historyOrders;
 
   // ✅ إحصائيات اليوم — عدد الطلبات والإيرادات المكتملة اليوم
   const todayStart = useMemo(() => {
@@ -49,7 +90,11 @@ function VendorDashboardContent() {
     ),
     [orders, todayStart],
   );
-  const todayRevenue = todayOrders.reduce((sum, o) => sum + o.total, 0);
+  // ✅ صافي مستحق المطعم = المجموع الفرعي - الخصم، بدون رسوم التوصيل
+  const todayRevenue = todayOrders.reduce(
+    (sum, o) => sum + Math.max(0, (o.subtotal || 0) - (o.discount || 0)),
+    0,
+  );
   const todayNewCount = orders.filter(
     (o) => (o.createdAt || 0) >= todayStart && o.status !== "Cancelled",
   ).length;
@@ -67,12 +112,15 @@ function VendorDashboardContent() {
     prevPendingRef.current = pendingCount;
   }, [pendingCount]);
 
-  // ✅ تفعيل/تعطيل المطعم — كان الخطأ يُبلَع بصمت (كتابة مباشرة بلا معالجة)
-  const handleToggleActive = async () => {
+  // ✅ إيقاف/استئناف استقبال الطلبات — لا يُخفي المطعم من قائمة الزبائن
+  const isAccepting = myRestaurant?.active === true && myRestaurant?.acceptingOrders !== false;
+  const handleToggleAccepting = async () => {
     if (!myRestaurant) return;
     try {
-      await toggleRestaurantActive(myRestaurant.id);
-      useToastStore.getState().success(myRestaurant.active ? "تم إغلاق المطعم مؤقتاً" : "المطعم مفتوح الآن 🎉");
+      await setRestaurantAcceptingOrders(myRestaurant.id, !isAccepting);
+      useToastStore.getState().success(
+        isAccepting ? "تم إيقاف استقبال الطلبات مؤقتاً" : "المطعم يستقبل الطلبات الآن 🎉",
+      );
     } catch (error: any) {
       useToastStore.getState().error(
         error?.code === "permission-denied"
@@ -113,16 +161,25 @@ function VendorDashboardContent() {
           </div>
           <div>
             <h1 className="text-lg font-extrabold">{myRestaurant.name}</h1>
-            <p className="text-xs text-foreground-muted">{myRestaurant.active ? "المطعم مفتوح" : "المطعم مغلق"}</p>
+            <p className="text-xs text-foreground-muted">
+              {!myRestaurant.active
+                ? "مغلق من الإدارة"
+                : isAccepting
+                  ? isWithinOpeningHours(myRestaurant.openingHours)
+                    ? "يستقبل الطلبات"
+                    : "خارج ساعات العمل"
+                  : "موقوف مؤقتاً — لا يستقبل طلبات"}
+            </p>
           </div>
         </div>
         <div className="flex gap-2">
           {/* ✅ زر إغلاق/فتح المطعم */}
           <button
             type="button"
-            onClick={handleToggleActive}
-            className={`no-select touch-target glass flex size-11 items-center justify-center rounded-xl ${myRestaurant.active ? "text-danger" : "text-accent"}`}
-            title={myRestaurant.active ? "إغلاق المطعم" : "فتح المطعم"}
+            onClick={handleToggleAccepting}
+            disabled={!myRestaurant.active}
+            className={`no-select touch-target glass flex size-11 items-center justify-center rounded-xl disabled:opacity-40 ${isAccepting ? "text-danger" : "text-accent"}`}
+            title={isAccepting ? "إيقاف استقبال الطلبات" : "استئناف استقبال الطلبات"}
           >
             <Power className="size-5" />
           </button>
@@ -148,20 +205,45 @@ function VendorDashboardContent() {
         </div>
       </div>
 
+      <OpeningHoursEditor restaurant={myRestaurant} />
+
       <div className="mb-5 flex rounded-2xl bg-secondary p-1 border border-glass-border">
         <button type="button" onClick={() => setTab("active")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "active" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           الطلبات الحالية ({activeOrders.length})
         </button>
+        <button type="button" onClick={() => setTab("scheduled")} className={`flex-1 py-2.5 text-[10px] font-bold rounded-xl transition-all ${tab === "scheduled" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+          المجدولة ({scheduledOrders.length})
+        </button>
         <button type="button" onClick={() => setTab("history")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "history" ? "bg-primary text-white" : "text-foreground-muted"}`}>
           السجل ({historyOrders.length})
         </button>
+        <button type="button" onClick={() => setTab("menu")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "menu" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+          القائمة
+        </button>
+        {canViewFinance && (
+          <button type="button" onClick={() => setTab("finance")} className={`flex-1 py-2.5 text-xs font-bold rounded-xl transition-all ${tab === "finance" ? "bg-primary text-white" : "text-foreground-muted"}`}>
+            المالية
+          </button>
+        )}
       </div>
 
+      {tab === "menu" && <MenuManager restaurantId={myRestaurant.id} />}
+      {tab === "finance" && canViewFinance && (
+        <VendorFinance restaurantId={myRestaurant.id} />
+      )}
+
+      {tab !== "menu" && tab !== "finance" && (
       <section className="space-y-3 pb-8">
         {visibleOrders.length === 0 ? (
           <div className="glass rounded-2xl p-8 text-center text-foreground-muted">
             <ChefHat className="mx-auto size-10 mb-2 opacity-30" />
-            <p className="text-sm font-bold">{tab === "active" ? "لا يوجد طلبات حالياً" : "لا يوجد سجل بعد"}</p>
+            <p className="text-sm font-bold">
+              {tab === "active"
+                ? "لا يوجد طلبات حالياً"
+                : tab === "scheduled"
+                  ? "لا توجد طلبات مجدولة"
+                  : "لا يوجد سجل بعد"}
+            </p>
           </div>
         ) : (
           visibleOrders.map((order) => {
@@ -174,6 +256,16 @@ function VendorDashboardContent() {
                     <span className="text-xs font-mono bg-primary/15 text-primary px-2 py-0.5 rounded-md font-bold">#{order.id.slice(-6)}</span>
                     <h3 className="font-bold text-base mt-1">{order.customerName}</h3>
                     <span className="text-[11px] font-bold text-foreground-muted">{STATUS_LABELS_AR[order.status]}</span>
+                    {order.scheduledFor && (
+                      <span className="mt-1 block text-[10px] font-bold text-amber-400">
+                        🗓️ موعد التوصيل: {new Date(order.scheduledFor).toLocaleString("ar-EG")}
+                      </span>
+                    )}
+                    {order.restaurantClosedAtRelease && (
+                      <span className="mt-1 block rounded-lg bg-danger/15 px-2 py-1 text-[10px] font-bold text-danger">
+                        ⚠️ حُرِّر الطلب المجدول بينما المطعم مغلق — راجع الموعد أو ألغِ الطلب مع ذكر السبب
+                      </span>
+                    )}
                   </div>
                   <div className="flex flex-col items-end gap-1.5">
                     <span className="text-sm font-extrabold text-primary">{formatPrice(order.total)}</span>
@@ -205,6 +297,11 @@ function VendorDashboardContent() {
                           <span className="text-foreground font-bold">{item.quantity}x {item.name}</span>
                           <span className="font-mono text-foreground-muted">{formatPrice(item.price * item.quantity)}</span>
                         </div>
+                        {item.selectedAddons && item.selectedAddons.length > 0 && (
+                          <span className="text-[11px] text-foreground-muted">
+                            ➕ {item.selectedAddons.map((a) => a.name).join("، ")}
+                          </span>
+                        )}
                         {item.notes && <span className="text-[11px] text-amber-400 mt-0.5">📝 {item.notes}</span>}
                       </div>
                     ))}
@@ -212,6 +309,19 @@ function VendorDashboardContent() {
                       <Clock className="size-3.5 shrink-0 mt-0.5" />
                       <span>{order.deliveryAddressDetails}</span>
                     </div>
+                  </div>
+                )}
+
+                {order.status === "Scheduled" && (
+                  <div className="border-t border-glass-border pt-3">
+                    <button
+                      type="button"
+                      disabled={isActing}
+                      onClick={() => handleTransition(order.id, "Cancelled")}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-red-500/15 py-2.5 text-xs font-bold text-red-500 disabled:opacity-60"
+                    >
+                      <Ban className="size-4" /> إلغاء الطلب المجدول
+                    </button>
                   </div>
                 )}
 
@@ -275,13 +385,14 @@ function VendorDashboardContent() {
           })
         )}
       </section>
+      )}
     </AppShell>
   );
 }
 
 export default function VendorDashboard() {
   return (
-    <RequireRole role="vendor">
+    <RequireRole roles={["vendor", "staff"]}>
       <VendorDashboardContent />
     </RequireRole>
   );

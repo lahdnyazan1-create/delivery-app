@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from "react";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
+import { PROVIDERS } from "@/lib/providers";
 import { DriverWallet } from "@/types/database";
 import {
   setUserRole,
@@ -13,6 +14,7 @@ import {
   fetchDriverWallets,
 } from "@/lib/firestore";
 import { settleDriverCash } from "@/lib/orders";
+import { resumeAccountDeletion } from "@/lib/account";
 import { formatPrice } from "@/constants/currency";
 import { inputClass, labelClass } from "./shared";
 
@@ -39,6 +41,40 @@ export function AccessTab() {
   const [settlingDriverId, setSettlingDriverId] = useState<string | null>(
     null,
   );
+  // ✅ مبلغ الاستلام الفعلي لكل مندوب — لا نصفر المحفظة دون إدخاله
+  const [settleAmounts, setSettleAmounts] = useState<Record<string, string>>({});
+  const [settleNotes, setSettleNotes] = useState<Record<string, string>>({});
+  // ✅ استكمال يدوي لحذف حساب معلّق (فشل شبكة/مهلة أثناء مراحل الحذف)
+  const [deletionUid, setDeletionUid] = useState("");
+  const [deletionBusy, setDeletionBusy] = useState(false);
+  const [deletionMsg, setDeletionMsg] = useState("");
+  // ✅ معرّف تسوية ثابت لكل مندوب — يمنع خصم الكاش مرتين عند إعادة المحاولة
+
+  const handleResumeDeletion = async () => {
+    const uid = deletionUid.trim();
+    if (!uid) {
+      setDeletionMsg("أدخل معرّف المستخدم (UID)");
+      return;
+    }
+    const ok = await useToastStore.getState().confirm({
+      title: "استكمال حذف حساب؟",
+      message:
+        "تُنفَّذ المراحل المتبقية من طلب حذف سابق (تنظيف بيانات ثم حذف الحساب). لا تعمل إلا إذا كان المستخدم قد طلب الحذف بنفسه من قبل.",
+      confirmText: "استكمال الحذف",
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletionBusy(true);
+    const result = await resumeAccountDeletion(uid);
+    setDeletionBusy(false);
+    setDeletionMsg(result.message);
+    if (result.ok && result.status === "completed") {
+      useToastStore.getState().success("اكتمل حذف الحساب");
+      setDeletionUid("");
+    } else if (!result.ok) {
+      useToastStore.getState().error(result.message);
+    }
+  };
 
   const loadWallets = async () => {
     setWalletsLoading(true);
@@ -59,11 +95,47 @@ export function AccessTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleSettle = async (driverId: string) => {
+  const handleSettle = async (driverId: string, expected: number) => {
+    const raw = settleAmounts[driverId];
+    const amount = raw === undefined || raw === "" ? expected : Number(raw);
+    if (!Number.isFinite(amount) || amount < 0) {
+      useToastStore.getState().error("أدخل مبلغاً صحيحاً");
+      return;
+    }
+    const ok = await useToastStore.getState().confirm({
+      title: "تأكيد استلام الكاش؟",
+      message: `المطلوب ${formatPrice(expected)} — المستلم ${formatPrice(amount)}. ${
+        amount < expected
+          ? `سيُرحَّل عجز ${formatPrice(expected - amount)} على المندوب.`
+          : amount > expected
+            ? `سيُسجَّل رصيد دائن ${formatPrice(amount - expected)}.`
+            : "المبلغ مطابق."
+      }`,
+      confirmText: "تأكيد التسوية",
+      danger: amount < expected,
+    });
+    if (!ok) return;
+    // ✅ معرّف العملية يُدار ويُحفظ داخل settleDriverCash (يبقى بعد تحديث
+    //    الصفحة) فلا حاجة لتوليده هنا — إعادة المحاولة لا تُسوّي مرتين.
     setSettlingDriverId(driverId);
     try {
-      const result = await settleDriverCash(driverId);
-      if (!result.ok) useToastStore.getState().error(result.message || "فشلت التسوية");
+      const result = await settleDriverCash(
+        driverId,
+        amount,
+        settleNotes[driverId] || "",
+      );
+      if (!result.ok) {
+        useToastStore.getState().error(result.message || "فشلت التسوية");
+      } else {
+        useToastStore.getState().success(
+          `تمت التسوية — المطلوب ${formatPrice(result.result?.amountExpected || 0)}`,
+        );
+        setSettleAmounts((prev) => {
+          const next = { ...prev };
+          delete next[driverId];
+          return next;
+        });
+      }
       await loadWallets();
     } finally {
       setSettlingDriverId(null);
@@ -138,6 +210,34 @@ export function AccessTab() {
 
   return (
     <div className="space-y-8">
+      {/* ✅ حالة مزوّدي الخدمات: ما هو مفعّل فعلاً وما يحتاج إعداداً خارجياً */}
+      <section className="glass rounded-2xl p-5">
+        <h3 className="text-sm font-bold">التكاملات والمزوّدون</h3>
+        <p className="mt-1 text-[11px] leading-5 text-foreground-muted">
+          المبدأ: المجاني أولاً. ما يظهر «غير مفعّل» يحتاج حساباً/مفاتيح خارجية — لا يوجد
+          مزوّد مدفوع مفعّل تلقائياً ولا مفاتيح في الكود.
+        </p>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          {PROVIDERS.map((p) => (
+            <div key={`${p.kind}-${p.id}`} className="rounded-xl border border-glass-border bg-secondary p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold">{p.label}</p>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                    p.configured ? "bg-success/15 text-success" : "bg-warning/15 text-warning"
+                  }`}
+                >
+                  {p.configured ? "مفعّل" : "يحتاج إعداداً"}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] leading-5 text-foreground-muted">{p.notes}</p>
+              {p.paid && (
+                <p className="mt-1 text-[9px] font-bold text-danger">يحتاج اشتراكاً مدفوعاً</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </section>
       <div className="grid gap-8 md:grid-cols-2">
         <div className="glass rounded-2xl p-6">
           <h2 className="mb-1 text-lg font-bold text-primary">
@@ -325,11 +425,19 @@ export function AccessTab() {
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {wallets
-              .filter((w) => w.totalCashInHand > 0)
+              .filter(
+                (w) =>
+                  (w.cashDueToAdmin ?? w.totalCashInHand) > 0 ||
+                  (w.totalShortage ?? 0) > 0,
+              )
               .map((wallet) => {
                 const driver = drivers.find(
                   (d) => d.id === wallet.driverId,
                 );
+                const expected =
+                  wallet.cashDueToAdmin ?? wallet.totalCashInHand ?? 0;
+                const amountValue =
+                  settleAmounts[wallet.driverId] ?? String(expected);
                 return (
                   <div
                     key={wallet.driverId}
@@ -338,16 +446,52 @@ export function AccessTab() {
                     <p className="text-sm font-bold">
                       {driver?.name || wallet.driverId}
                     </p>
-                    <p className="mt-1 text-xl font-extrabold text-primary">
-                      {formatPrice(wallet.totalCashInHand)}
-                    </p>
+                    <div className="mt-1 flex items-baseline justify-between gap-2">
+                      <p className="text-xl font-extrabold text-primary">
+                        {formatPrice(expected)}
+                      </p>
+                      <p className="text-[10px] text-foreground-muted">
+                        أرباحه: {formatPrice(wallet.totalEarnings || 0)}
+                      </p>
+                    </div>
                     <p className="text-[11px] text-foreground-muted">
                       {wallet.cashOrdersSinceSettlement} طلب منذ آخر تسوية
+                      {(wallet.totalShortage ?? 0) > 0
+                        ? ` · إجمالي العجز المرحّل ${formatPrice(wallet.totalShortage || 0)}`
+                        : ""}
                     </p>
+                    <label className="mt-2 block text-[10px] font-bold text-foreground-muted">
+                      المبلغ المستلم نقداً
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      value={amountValue}
+                      onChange={(e) =>
+                        setSettleAmounts((prev) => ({
+                          ...prev,
+                          [wallet.driverId]: e.target.value,
+                        }))
+                      }
+                      className={`${inputClass} mt-1 py-1.5 text-sm`}
+                    />
+                    <input
+                      type="text"
+                      value={settleNotes[wallet.driverId] || ""}
+                      onChange={(e) =>
+                        setSettleNotes((prev) => ({
+                          ...prev,
+                          [wallet.driverId]: e.target.value,
+                        }))
+                      }
+                      className={`${inputClass} mt-1 py-1.5 text-xs`}
+                      placeholder="ملاحظة التسوية (اختياري)"
+                    />
                     <button
                       type="button"
                       disabled={settlingDriverId === wallet.driverId}
-                      onClick={() => handleSettle(wallet.driverId)}
+                      onClick={() => handleSettle(wallet.driverId, expected)}
                       className="mt-2 w-full rounded-lg bg-primary py-1.5 text-xs font-bold text-white disabled:opacity-50"
                     >
                       {settlingDriverId === wallet.driverId
@@ -359,6 +503,35 @@ export function AccessTab() {
               })}
           </div>
         )}
+
+      {/* ✅ استكمال يدوي لحذف حساب معلّق — للحالات الاستثنائية فقط */}
+      <div className="glass mt-4 rounded-2xl p-4">
+        <h4 className="text-sm font-bold">استكمال حذف حساب معلّق</h4>
+        <p className="mt-1 text-[10px] leading-5 text-foreground-muted">
+          تُستخدم فقط عندما يطلب المستخدم حذف حسابه ثم يتوقف التنفيذ (انقطاع/مهلة).
+          الدالة ترفض أي حساب لا يوجد له سجل حذف سابق بنفس المعرّف.
+        </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={deletionUid}
+            onChange={(e) => setDeletionUid(e.target.value)}
+            placeholder="UID المستخدم"
+            className={`${inputClass} max-w-xs font-mono text-xs`}
+          />
+          <button
+            type="button"
+            onClick={handleResumeDeletion}
+            disabled={deletionBusy}
+            className="rounded-lg bg-danger px-3 py-1.5 text-xs font-bold text-white disabled:opacity-50"
+          >
+            {deletionBusy ? "جارٍ التنفيذ…" : "استكمال الحذف"}
+          </button>
+        </div>
+        {deletionMsg && (
+          <p className="mt-2 text-[11px] font-bold text-foreground-muted">{deletionMsg}</p>
+        )}
+      </div>
       </div>
     </div>
   );

@@ -13,6 +13,9 @@
      teal      = تيل الثقة        #26A69A  (عناصر ثانوية وشارات ثقة)
      الخلفية الكريمية #F8F5EC والكحلي #1A2B45 مقتبسان من البراند بورد. */
 :root {
+  /* خطوط مستضافة محلياً (Fontsource) — لا اعتماد على شبكة أثناء البناء */
+  --font-cairo: "Cairo Variable", "Cairo", ui-sans-serif, system-ui, sans-serif;
+  --font-poppins: "Poppins", ui-sans-serif, system-ui, sans-serif;
   --color-primary: 255 107 78;
   --color-primary-soft: 255 138 112;
   --color-secondary: 26 43 69;
@@ -279,3 +282,39 @@
   color: #b91c1c;
 }
 /* خلفيات amber-400/10 (شرائح الملاحظات) تبقى شفافة وردية مقبولة في الوضعين */
+
+
+/* ============================ وصولية: احترام تقليل الحركة ============================ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* مؤشر تركيز واضح للوحة المفاتيح */
+:focus-visible {
+  outline: 2px solid rgb(var(--color-primary));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.skip-link {
+  position: fixed;
+  top: -100px;
+  right: 12px;
+  z-index: 100;
+  background: rgb(var(--color-primary));
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 12px;
+  font-weight: 700;
+  transition: top 0.15s ease;
+}
+.skip-link:focus {
+  top: 12px;
+}

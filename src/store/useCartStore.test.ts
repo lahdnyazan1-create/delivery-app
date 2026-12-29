@@ -40,7 +40,12 @@ const zone = (id: string, fee: number): Zone => ({
 
 beforeEach(() => {
   useCartStore.getState().clearCart();
-  useCartStore.setState({ selectedZoneId: "z1", appliedPromo: null, appliedPromoPercent: null });
+  useCartStore.setState({
+    selectedZoneId: "z1",
+    appliedPromo: null,
+    appliedPromoPercent: null,
+    appliedPromoRule: null,
+  });
   useDataStore.setState({
     dishes: [dish("a", 20), dish("b", 30)],
     zones: [zone("z1", 10)],
@@ -125,6 +130,101 @@ describe("useCartStore — أكواد الخصم (عبر الخادم)", () => {
   it("الكود يُطبَّع بأحرف كبيرة قبل الإرسال", async () => {
     checkPromoCodeMock.mockResolvedValue({ ok: true, percentOff: 10 });
     await useCartStore.getState().applyPromo(" save ");
-    expect(checkPromoCodeMock).toHaveBeenCalledWith("SAVE");
+    expect(checkPromoCodeMock).toHaveBeenCalledWith(
+      "SAVE",
+      expect.objectContaining({ restaurantId: null, subtotal: 0 }),
+    );
+  });
+
+  it("يرسل منطقة التوصيل المختارة مع التحقق من الكود (استهداف المناطق)", async () => {
+    useCartStore.getState().addToCart("a", "r1");
+    useCartStore.getState().setSelectedZoneId("z1");
+    checkPromoCodeMock.mockResolvedValue({ ok: true, percentOff: 10 });
+    await useCartStore.getState().applyPromo("ZONE10");
+    expect(checkPromoCodeMock).toHaveBeenCalledWith(
+      "ZONE10",
+      expect.objectContaining({ zoneId: "z1", restaurantId: "r1" }),
+    );
+  });
+});
+
+// ============================================================================
+// ✅ مفتاح نيّة الطلب (Idempotency): ثابت لإعادة المحاولة، جديد لأي طلب مختلف.
+//    هذا ما يمنع إنشاء طلبين عند الضغط المزدوج، ويمنع إرجاع طلب قديم مكان طلب
+//    جديد بعد تعديل السلة أو العنوان.
+// ============================================================================
+describe("مفتاح نيّة الطلب في السلة", () => {
+  it("يعيد نفس المفتاح عندما لا يتغيّر محتوى الطلب", () => {
+    useCartStore.getState().addToCart("a", "r1", "", [], 2);
+    const first = useCartStore.getState().getCheckoutKey();
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تعديل بنود السلة", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().addToCart("b", "r1");
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير كمية صنف", () => {
+    useCartStore.getState().addToCart("a", "r1", "", [], 1);
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().updateQuantity("a", 3);
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير عنوان التوصيل", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().setDeliveryAddressDetails("شارع جديد 5");
+    const second = useCartStore.getState().getCheckoutKey();
+    expect(second).not.toBe(first);
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير وقت الجدولة (نفس السلة)", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700000000000,
+    });
+    const same = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700000000000,
+    });
+    const later = useCartStore.getState().getCheckoutKey({
+      scheduledFor: 1700007200000,
+    });
+    expect(same).toBe(first);
+    expect(later).not.toBe(first);
+  });
+
+  it("يعيد استخدام نتيجة الطلب السابق لنفس الجدولة بدل رفضه", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const ctx = { scheduledFor: 1700000000000, paymentMethod: "CASH" };
+    useCartStore.getState().getCheckoutKey(ctx);
+    const fingerprint = useCartStore.getState().checkoutKeyFingerprint;
+    expect(fingerprint).toBeTruthy();
+    useCartStore.setState({ checkoutKey: "idem-1" });
+    // نفس البصمة ⇒ يعيد نفس المفتاح (الخادم يعيد نتيجة الطلب السابق بدل رفضه)
+    const second = useCartStore.getState().getCheckoutKey(ctx);
+    expect(second).toBe("idem-1");
+  });
+
+  it("يولّد مفتاحاً جديداً عند تغيير الإحداثيات (عنوان مختلف لنفس النص)", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    const first = useCartStore.getState().getCheckoutKey({ customerLat: 32.2211, customerLng: 35.2544 });
+    const second = useCartStore.getState().getCheckoutKey({ customerLat: 32.2212, customerLng: 35.2544 });
+    expect(second).not.toBe(first);
+  });
+
+  it("clearCart يصفّر المفتاح فلا يُعاد استخدامه لطلب لاحق", () => {
+    useCartStore.getState().addToCart("a", "r1");
+    useCartStore.getState().getCheckoutKey();
+    useCartStore.getState().clearCart();
+    expect(useCartStore.getState().checkoutKey).toBeNull();
+    expect(useCartStore.getState().checkoutKeyFingerprint).toBeNull();
   });
 });

@@ -7,7 +7,14 @@
 // ============================================================================
 
 import { create } from "zustand";
-import { Order, OrderStatus, ActiveOrder, CartItem, PaymentMethod } from "@/types/database";
+import {
+  Order,
+  OrderStatus,
+  ActiveOrder,
+  CartItem,
+  PaymentMethod,
+  OrderBoardEntry,
+} from "@/types/database";
 import {
   placeOrder as placeOrderApi,
   updateOrderStatus as updateOrderStatusApi,
@@ -16,9 +23,12 @@ import {
 } from "@/lib/orders";
 import { subscribeOrders, subscribeAllOrders, subscribeCourierOrders } from "@/lib/firestore";
 import type { Unsubscribe } from "firebase/firestore";
+import { isFullAdminRole } from "@/lib/roles";
 
 interface OrderState {
   orders: Order[];
+  /** ✅ بطاقات الطلبات المتاحة/الدعوات — بلا بيانات شخصية */
+  availableOrders: OrderBoardEntry[];
   activeOrder: ActiveOrder | null;
   _orderUnsub: Unsubscribe | null;
 
@@ -35,6 +45,8 @@ interface OrderState {
     paymentMethod?: PaymentMethod;
     customerLat?: number | null;
     customerLng?: number | null;
+    idempotencyKey?: string;
+    scheduledFor?: number | null;
   }) => Promise<{ ok: boolean; orderId?: string; message?: string }>;
   updateOrderStatus: (
     orderId: string,
@@ -51,15 +63,17 @@ interface OrderState {
 
 export const useOrderStore = create<OrderState>((set, get) => ({
   orders: [],
+  availableOrders: [],
   activeOrder: null,
   _orderUnsub: null,
 
   subscribeToOrders: (userId, role) => {
     get().unsubscribeFromOrders();
+    set({ availableOrders: [] });
 
     let unsub: Unsubscribe;
 
-    if (role === "admin") {
+    if (isFullAdminRole(role)) {
       unsub = subscribeAllOrders((orders) => {
         set({ orders });
         const { activeOrder } = get();
@@ -69,14 +83,18 @@ export const useOrderStore = create<OrderState>((set, get) => ({
         }
       });
     } else if (role === "courier") {
-      unsub = subscribeCourierOrders(userId, (orders) => {
-        set({ orders });
-        const { activeOrder } = get();
-        if (activeOrder) {
-          const updated = orders.find((o) => o.id === activeOrder.id);
-          if (updated) set({ activeOrder: updated });
-        }
-      });
+      unsub = subscribeCourierOrders(
+        userId,
+        (orders) => {
+          set({ orders });
+          const { activeOrder } = get();
+          if (activeOrder) {
+            const updated = orders.find((o) => o.id === activeOrder.id);
+            if (updated) set({ activeOrder: updated });
+          }
+        },
+        (availableOrders) => set({ availableOrders }),
+      );
     } else {
       unsub = subscribeOrders(userId, (orders) => {
         set({ orders });
@@ -113,6 +131,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     paymentMethod,
     customerLat,
     customerLng,
+    idempotencyKey,
+    scheduledFor,
   }) => {
     if (!restaurantId) return { ok: false, message: "لم يتم تحديد مطعم" };
 
@@ -126,6 +146,8 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       paymentMethod,
       customerLat,
       customerLng,
+      idempotencyKey,
+      scheduledFor,
     });
 
     if (!result.ok) return { ok: false, message: result.message };
@@ -167,7 +189,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       set((state) => ({
         orders: state.orders.map((o) =>
           o.id === orderId
-            ? { ...o, status: "OutForDelivery" as OrderStatus }
+            ? { ...o, status: "Assigned" as OrderStatus }
             : o,
         ),
       }));
@@ -181,7 +203,7 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       set((state) => ({
         orders: state.orders.map((o) =>
           o.id === orderId
-            ? { ...o, courierId: driverId, status: "OutForDelivery" as OrderStatus }
+            ? { ...o, courierId: driverId, status: "Assigned" as OrderStatus }
             : o,
         ),
       }));
