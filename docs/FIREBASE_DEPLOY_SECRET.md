@@ -1,0 +1,166 @@
+# مفتاح النشر على Firebase (Deploy Credential)
+
+هذا الملف يشرح كيف يُمنح **النشر** (`firebase deploy`) صلاحياته على مشروع
+`zest-delivery-97e51` — من GitHub Actions ومن جهازك — دون وضع أي مفتاح داخل Git.
+
+> ⚠️ المستودع **عام (public)**. أي مفتاح يُرفع إلى Git يُعدّ مسرّبًا فورًا ويجب إبطاله.
+
+---
+
+## 1) الخلاصة السريعة
+
+| الحاجة | الآلية |
+|---|---|
+| النشر من GitHub Actions | سر باسم `FIREBASE_SERVICE_ACCOUNT` يحوي ملف JSON كاملًا |
+| النشر من جهازك | `GOOGLE_APPLICATION_CREDENTIALS` يشير إلى ملف بصلاحيات `600` خارج المستودع |
+| اسم المفتاح/السر في CI | `FIREBASE_SERVICE_ACCOUNT` |
+| سكربت المساعدة | `scripts/setup-deploy-key.sh` |
+| الوركفلو | `.github/workflows/deploy.yml` |
+
+---
+
+## 2) إضافة المفتاح إلى GitHub Actions
+
+### الطريقة أ — من الواجهة
+1. افتح: `https://github.com/lahdnyazan1-create/delivery-app/settings/secrets/actions/new`
+2. الاسم: `FIREBASE_SERVICE_ACCOUNT`
+3. القيمة: **محتوى ملف JSON كاملًا** (من `{` إلى `}`)
+4. Save
+
+### الطريقة ب — بـ gh CLI
+```bash
+gh secret set FIREBASE_SERVICE_ACCOUNT \
+  --repo lahdnyazan1-create/delivery-app \
+  < /path/to/zest-delivery-97e51-firebase-adminsdk-*.json
+```
+
+### التحقق
+```bash
+scripts/setup-deploy-key.sh github     # يطبع الأمر الجاهز
+```
+بعدها من تبويب Actions شغّل **Deploy to Firebase** يدويًا (Run workflow) واختر الهدف.
+
+> ملاحظة: التوكن المتاح لهذه الجلسة لا يملك صلاحية كتابة أسرار Actions (`403`)،
+> لذلك يجب تنفيذ الخطوة أعلاه من حسابك — أو إعادة ربط GitHub بصلاحية Secrets.
+
+---
+
+## 3) النشر من جهازك
+
+```bash
+./scripts/setup-deploy-key.sh install /path/to/service-account.json
+eval "$(./scripts/setup-deploy-key.sh env)"     # يصدّر GOOGLE_APPLICATION_CREDENTIALS
+firebase deploy --project zest-delivery-97e51
+# أو: ./DEPLOY_COMMANDS.sh   (يلتقط المفتاح تلقائيًا إن كان مثبتًا)
+```
+
+المفتاح يُنسخ إلى `~/.config/zest-delivery/firebase-deploy-key.json` بصلاحيات `600،
+أي **خارج المستودع**، فلا يمكن أن يُرفع إلى Git بالخطأ.
+
+---
+
+## 4) الصلاحيات المطلوبة (IAM)
+
+حساب الخدمة `firebase-adminsdk-fbsvc@zest-delivery-97e51.iam.gserviceaccount.com` يجب أن
+يملك الأدوار التالية على المشروع، وإلا سيفشل النشر بأخطاء `403`:
+
+| الدور | لماذا |
+|---|---|
+| `roles/firebasehosting.admin` | نشر Firebase Hosting |
+| `roles/firebaserules.admin` | نشر `firestore.rules` / `storage.rules` |
+| `roles/datastore.indexAdmin` | نشر `firestore.indexes.json` |
+| `roles/firebase.storageAdmin` | نشر `storage.rules` |
+| `roles/cloudfunctions.developer` | نشر Cloud Functions |
+| `roles/run.admin` | Functions من الجيل الثاني (تعمل على Cloud Run) |
+| `roles/artifactregistry.writer` | رفع صور Functions |
+| `roles/iam.serviceAccountUser` | تشغيل Functions بهوية حساب الخدمة |
+| `roles/serviceusage.serviceUsageConsumer` | تفعيل/قراءة APIs |
+
+### الأفضل أمنيًا: حساب خدمة مخصّص للنشر فقط
+
+بدل استخدام مفتاح `firebase-adminsdk` (واسع الصلاحيات)، أنشئ حسابًا للنشر وحده:
+
+```bash
+PROJECT=zest-delivery-97e51
+SA=firebase-deployer
+SA_EMAIL="$SA@$PROJECT.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create $SA \
+  --display-name="Firebase Deployer (CI)" --project=$PROJECT
+
+for ROLE in \
+  roles/firebasehosting.admin \
+  roles/firebaserules.admin \
+  roles/datastore.indexAdmin \
+  roles/firebase.storageAdmin \
+  roles/cloudfunctions.developer \
+  roles/run.admin \
+  roles/artifactregistry.writer \
+  roles/iam.serviceAccountUser \
+  roles/serviceusage.serviceUsageConsumer ; do
+  gcloud projects add-iam-policy-binding $PROJECT \
+    --member="serviceAccount:$SA_EMAIL" --role="$ROLE" --condition=None --quiet
+done
+
+gcloud iam service-accounts keys create firebase-deployer-key.json \
+  --iam-account=$SA_EMAIL --project=$PROJECT
+
+gh secret set FIREBASE_SERVICE_ACCOUNT \
+  --repo lahdnyazan1-create/delivery-app < firebase-deployer-key.json
+
+./scripts/setup-deploy-key.sh install firebase-deployer-key.json
+shred -u firebase-deployer-key.json 2>/dev/null || rm -f firebase-deployer-key.json
+```
+
+> ⚠️ لا يمكن إنشاء مفاتيح Google من داخل بيئة الوكيل (لا وصول إلى `googleapis.com`)،
+> لذا تُنفَّذ أوامر `gcloud` أعلاه من جهازك أو Cloud Shell.
+
+---
+
+## 5) التحقق من عمل المفتاح قبل النشر
+
+```bash
+eval "$(./scripts/setup-deploy-key.sh env)"
+gcloud auth application-default print-access-token >/dev/null && echo "المفتاح يعمل"
+firebase projects:list | grep zest-delivery-97e51
+```
+
+---
+
+## 6) التدوير والإبطال (Rotation)
+
+المفتاح الذي رُفع في المحادثة يجب اعتباره **مكشوفًا** → دوّره بعد ضبط السر:
+
+```bash
+./scripts/setup-deploy-key.sh rotate-help    # الخطوات الكاملة
+```
+
+باختصار: أنشئ مفتاحًا جديدًا → حدّث السر → احذف المفتاح القديم من IAM
+(`gcloud iam service-accounts keys delete KEY_ID`).
+
+---
+
+## 7) الأفضل على المدى الطويل
+
+مفاتيح حساب الخدمة الثابتة مخاطرة: لا تنتهي صلاحيتها، وأي تسريب = صلاحيات كاملة.
+
+استخدم **Workload Identity Federation** بدلًا منها، فيصبح الوركفلو هكذا بلا أي سر JSON:
+
+```yaml
+- uses: google-github-actions/auth@v2
+  with:
+    workload_identity_provider: projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER
+    service_account: firebase-deployer@zest-delivery-97e51.iam.gserviceaccount.com
+```
+
+مع `permissions: id-token: write` في الوركفلو. التفاصيل:
+<https://github.com/google-github-actions/auth#workload-identity-federation>
+
+---
+
+## 8) ملفات ذات صلة
+
+- `.github/workflows/deploy.yml` — النشر الآلي
+- `.github/workflows/ci.yml` — البناء والاختبار
+- `scripts/setup-deploy-key.sh` — تثبيت/فحص/تدوير المفتاح
+- `DEPLOY_COMMANDS.sh` — نشر محلي خطوة بخطوة
