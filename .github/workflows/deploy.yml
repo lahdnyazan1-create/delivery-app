@@ -184,12 +184,20 @@ jobs:
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
             echo "::error title=فشل النشر::exit $STATUS"
-            grep -iE 'compilation error|line [0-9]+|permission denied|403|unauthor' "$LOG" \
-              | sed 's/%/%25/g; s/\r//g' | head -4 | sed 's/^/::error title=سبب::/'
-            tail -n 6 "$LOG" | sed 's/%/%25/g; s/\r//g' | sed 's/^/::error title=السجل::/'
+            grep -iE 'error|✖|unable|denied|not found|invalid|blaze|billing|plan' "$LOG" \
+              | sed 's/%/%25/g; s/\r//g' | sed 's/\x1b\[[0-9;]*m//g' | head -6 | sed 's/^/::error title=سبب::/'
             exit $STATUS
           fi
           echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
+
+      - name: رفع سجل النشر عند الفشل
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log
+          path: ${{ runner.temp }}/deploy.log
+          if-no-files-found: ignore
+          retention-days: 1
 
       - name: حذف ملف المفتاح المؤقت
         if: always()
