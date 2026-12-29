@@ -47,6 +47,18 @@ scripts/setup-deploy-key.sh github     # يطبع الأمر الجاهز
 
 ## 3) النشر من جهازك
 
+### أمر واحد (موصى به)
+```bash
+./scripts/deploy-now.sh /path/to/service-account.json all          # نشر كامل
+./scripts/deploy-now.sh key.json rules                            # القواعد + الفهارس + التخزين
+./scripts/deploy-now.sh key.json functions                         # الدوال فقط
+./scripts/deploy-now.sh key.json hosting                           # الاستضافة فقط
+./scripts/deploy-now.sh key.json all --ci                          # عبر GitHub Actions (سر + وسم)
+./scripts/deploy-now.sh key.json all --dry-run                     # طباعة الأوامر بلا تنفيذ
+```
+السكربت يتحقق من مفتاح المشروع، يثبّته بصلاحيات `600`، يفحص الاتصال بـ Google، ثم ينشر.
+
+
 ```bash
 ./scripts/setup-deploy-key.sh install /path/to/service-account.json
 eval "$(./scripts/setup-deploy-key.sh env)"     # يصدّر GOOGLE_APPLICATION_CREDENTIALS

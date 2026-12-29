@@ -44,7 +44,10 @@ firebase deploy --only functions
 النشر يحتاج مفتاح حساب خدمة — **لا يوضع في Git إطلاقًا** (المستودع عام):
 
 ```bash
-# مرة واحدة على جهازك: تثبيت آمن خارج المستودع + طباعة متغيرات البيئة
+# نشر بأمر واحد (تحقق + تثبيت آمن + نشر)
+./scripts/deploy-now.sh /path/to/service-account.json all
+
+# أو يدويًا: تثبيت آمن خارج المستودع + طباعة متغيرات البيئة
 ./scripts/setup-deploy-key.sh install /path/to/service-account.json
 eval "$(./scripts/setup-deploy-key.sh env)"
 ```
