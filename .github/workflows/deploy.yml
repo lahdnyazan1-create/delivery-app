@@ -198,8 +198,12 @@ jobs:
             sed 's/\r//g; s/\x1b\[[0-9;]*m//g; s/%/%25/g' "$LOG" > "$CLEAN"
             sed -n '/had errors with the following functions/,$p' "$CLEAN" | sed '1d' | head -8 \
               | sed 's/^/::error title=الدوال المتأثرة::/'
-            grep -iE 'error|✖|denied|not found|precondition|blaze|billing' "$CLEAN" | head -4 \
+            grep -iE 'error|✖|denied|not found|precondition|blaze|billing|quota|build failed' "$CLEAN" | head -6 \
               | sed 's/^/::error title=سبب::/'
+            # ✅ تشخيص أعمق: سياق الفشل الكامل + آخر السطور (تظهر كتعليقات على التشغيل)
+            sed -n '/had errors with the following functions/,+30p' "$CLEAN" | tail -18 \
+              | sed 's/^/::error title=سياق الفشل::/'
+            tail -25 "$CLEAN" | sed 's/^/::error title=نهاية السجل::/'
             exit $STATUS
           fi
           echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
