@@ -111,10 +111,21 @@ firebase deploy --project zest-delivery-97e51
 
 | الهدف | الحالة | الوسم |
 |---|---|---|
-| Hosting (oauth-site) | ✅ منشور | `v0.2.0-hosting` |
-| Firestore rules + 26 index + Storage rules | ✅ منشور | `v0.3.5-env-key2-rules` |
-| Cloud Functions (24 دالة) | ✅ منشورة | `v0.5.0-env-key2-functions` |
-| الدوال المجدولة (4) | ⛔ تحتاج `roles/cloudscheduler.admin` | — |
+| Hosting (oauth-site) | ✅ منشور | `v1.0.0-env-key2` |
+| Firestore rules + 26 index + Storage rules | ✅ منشورة | `v1.0.0-env-key2` |
+| Cloud Functions (28 دالة، منها 4 مجدولة) | ✅ منشورة | `v1.0.0-env-key2` |
+
+> ✅ **آخر تشغيل شامل (`--only all`) نجح بالكامل** — حساب النشر `zest-870@`.
+
+### الدوال العالقة و`Precondition failed`
+
+دالتان (`settleRestaurantPayable`, `replySupportTicket`) كانتا تفشلان في كل تحديث
+بحالة `Precondition failed` من نشر سابق. الحل المُطبَّق: وسم يحتوي `-recreate`
+يشغّل `functions:delete` لهما قبل النشر، فيُعاد إنشاؤهما ويزول التعارض:
+
+```bash
+git tag vX-env-key2-functions-recreate && git push origin refs/tags/vX-env-key2-functions-recreate
+```
 
 حساب النشر المستخدم: `zest-870@zest-delivery-97e51.iam.gserviceaccount.com`
 (سر `KEY2` داخل بيئة GitHub المسماة `KEY2`).
