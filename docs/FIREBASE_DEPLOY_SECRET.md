@@ -88,6 +88,35 @@ firebase deploy --project zest-delivery-97e51
 | `roles/iam.serviceAccountUser` | تشغيل Functions بهوية حساب الخدمة |
 | `roles/serviceusage.serviceUsageConsumer` | تفعيل/قراءة APIs |
 
+### أخطاء 403 التي ظهرت فعليًا (تم التحقق منها في Actions)
+
+| الخطأ | السبب | الحل |
+|---|---|---|
+| `Missing permissions required for functions deploy ... iam.serviceAccounts.ActAs on zest-delivery-97e51@appspot.gserviceaccount.com` | لا يحق للحساب التصرف كحساب تشغيل الدوال | ربط `roles/iam.serviceAccountUser` على `appspot` |
+| `Permission denied to get service [firebasestorage.googleapis.com]` | لا يقرأ حالة تفعيل الـ APIs | `roles/serviceusage.serviceUsageConsumer` |
+| `firebaserules.googleapis.com ... 403 The caller does not have permission` | لا يملك نشر القواعد | `roles/firebaserules.admin` (+ `roles/datastore.indexAdmin`) |
+
+```bash
+PROJECT=zest-delivery-97e51
+SA=firebase-adminsdk-fbsvc@$PROJECT.iam.gserviceaccount.com   # أو حساب النشر المخصص
+
+for ROLE in roles/firebaserules.admin roles/datastore.indexAdmin \
+            roles/firebasestorage.admin roles/serviceusage.serviceUsageConsumer \
+            roles/firebasehosting.admin roles/cloudfunctions.developer \
+            roles/run.admin roles/artifactregistry.writer \
+            roles/iam.serviceAccountUser; do
+  gcloud projects add-iam-policy-binding $PROJECT \
+    --member="serviceAccount:$SA" --role="$ROLE" --condition=None --quiet
+done
+
+# إلزامي للدوال: التصرف كحساب تشغيل App Engine
+gcloud iam service-accounts add-iam-policy-binding $PROJECT@appspot.gserviceaccount.com \
+  --member="serviceAccount:$SA" --role=roles/iam.serviceAccountUser --project=$PROJECT
+```
+
+> الحالة بعد آخر تشغيل: **الاستضافة نُشرت بنجاح**، وبقيت القواعد/الفهارس/الدوال
+> متوقفة على الصلاحيات أعلاه.
+
 ### الأفضل أمنيًا: حساب خدمة مخصّص للنشر فقط
 
 بدل استخدام مفتاح `firebase-adminsdk` (واسع الصلاحيات)، أنشئ حسابًا للنشر وحده:
