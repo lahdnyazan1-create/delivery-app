@@ -90,6 +90,11 @@ Thumbs.db
 # Secrets / keys
 serviceAccountKey.json
 *.private-key.json
+# ✅ مفاتيح حساب خدمة Firebase/GCP — لا تُودَع في المستودع أبداً
+*firebase-adminsdk*.json
+*service-account*.json
+gcp-sa*.json
+gh-deployer*.json
 
 # Functions
 functions/node_modules/project_context_report.txt
