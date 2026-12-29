@@ -145,6 +145,7 @@ src/components/restaurant/RestaurantRatings.tsx · src/components/profile/OrderH
 | `npm test` | ✅ 34 اختباراً في 4 ملفات (26 قديمة + 8 جديدة للبحث) |
 | `python3 -c json.load(firestore.indexes.json)` | ✅ صالح، 37 فهرساً |
 | قواعد Firestore | ✅ تم تعديلها نصياً؛ التحقق النهائي يحدث عند النشر/المحاكي |
+| مراجعة منطق المعاملات | ✅ أُصلح خطر حقيقي: قراءة النقاط كانت بعد كتابة المالية داخل نفس المعاملة (Firestore يرفض ذلك) — فُصلت إلى `prepareOrderPoints` (قراءات) ثم `applyOrderPoints` (كتابات)، والكوميت `fix(points)` يوثّق ذلك |
 
 > ملاحظة: بناء المشروع يحتاج `.env.local` بمفاتيح Firebase العامة. في هذه البيئة لا يوجد ملف بيئة، فتم التأكد من نجاح البناء بقيم تجريبية. هذا شرط قائم قبل التغييرات وليس ناتجاً عنها.
 
@@ -174,6 +175,6 @@ src/components/restaurant/RestaurantRatings.tsx · src/components/profile/OrderH
 | البند | القيمة |
 | --- | --- |
 | الفرع | `arena/17ccacd5-delivery-app` (من `02fa9def`) |
-| الكوميتات | `feat(A)` → `feat(B)` → `feat(C)` → `feat(D)` → `feat(F)` → `docs` (آخر كوميت) |
+| الكوميتات | `feat(A)` → `feat(B)` → `feat(C)` → `feat(D)` → `feat(F)` → `docs` → `fix(points)` (آخر كوميت) |
 | الحالة | `pr_open` — لم يُدمج ولم يُنشر |
 | حالة الشجرة | نظيفة بعد الكوميتات |
