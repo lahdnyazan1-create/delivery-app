@@ -98,6 +98,14 @@ firebase deploy --project zest-delivery-97e51
 > هذان الخطآن كانا مخفيّين لأن القواعد والفهارس **لم تُنشر من المستودع إطلاقًا** قبل
 > منح الصلاحيات. رصيد الأقواس في `firestore.rules` صار 0، والفهارس 26 بلا حقل مفرد.
 
+### عقبات الدوال التي حُلّت بالتتابع (بعد منح `serviceAccountUser`)
+
+| الخطأ | السبب | الإصلاح |
+|---|---|---|
+| `Runtime Node.js 20 was decommissioned on 2026-10-31` | توقف دعم Node 20 على Functions | `engines.node = 22` و `functions.runtime = nodejs22` |
+| `Cannot access 'scheduler_1' before initialization`<br>`Functions codebase could not be analyzed` | استيراد `onSchedule` كان في منتصف `index.ts` (سطر 2971) وأول استخدام قبل ذلك (سطر 261) | نُقل الاستيراد إلى أعلى الملف |
+| `Cloud Billing API has not been used ... or it is disabled` | الـ API غير مفعّل على المشروع | `gcloud services enable cloudbilling.googleapis.com --project=zest-delivery-97e51` + التأكد من خطة Blaze |
+
 ### حالة النشر الحالية (بعد إصلاح الصلاحيات بمفتاح `KEY2`)
 
 | الهدف | الحالة | الوسم |
