@@ -158,6 +158,16 @@ jobs:
         if: ${{ contains(steps.targets.outputs.only, 'functions') }}
         run: npm ci --prefix functions
 
+      - name: إعادة إنشاء الدوال العالقة (عند طلب ذلك بالوسم)
+        if: ${{ contains(github.ref_name, '-recreate') }}
+        run: |
+          set +e
+          echo "::notice title=إعادة إنشاء::حذف settleRestaurantPayable و replySupportTicket لإنهاء حالة Precondition failed"
+          npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} functions:delete \
+            settleRestaurantPayable replySupportTicket \
+            --region europe-west1 --project "$FIREBASE_PROJECT" --force --non-interactive 2>&1 | tail -6
+          echo "delete-exit=${PIPESTATUS[0]} (سيُعاد إنشاءهما في خطوة النشر التالية)"
+
       - name: فحص المصادقة على Firebase
         run: |
           set +e
