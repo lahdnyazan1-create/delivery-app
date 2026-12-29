@@ -88,6 +88,27 @@ firebase deploy --project zest-delivery-97e51
 | `roles/iam.serviceAccountUser` | تشغيل Functions بهوية حساب الخدمة |
 | `roles/serviceusage.serviceUsageConsumer` | تفعيل/قراءة APIs |
 
+### أخطاء ترجمة/فهارس ظهرت عند أول نشر حقيقي
+
+| الخطأ | السبب | الإصلاح |
+|---|---|---|
+| `[E] 75:68 - Unexpected ')'` في `firestore.rules` | قوس زائد في قاعدة تحديث `users` | أُزيل القوس (commit `fix(rules)`) |
+| `400 this index is not necessary ... collectionGroups/payableDisputes/indexes` | فهرس حقل واحد `entryId ASC` — Firestore يفهرسه تلقائيًا | أُزيل من `firestore.indexes.json` |
+
+> هذان الخطآن كانا مخفيّين لأن القواعد والفهارس **لم تُنشر من المستودع إطلاقًا** قبل
+> منح الصلاحيات. رصيد الأقواس في `firestore.rules` صار 0، والفهارس 26 بلا حقل مفرد.
+
+### حالة النشر الحالية (بعد إصلاح الصلاحيات بمفتاح `KEY2`)
+
+| الهدف | الحالة | الوسم |
+|---|---|---|
+| Hosting (oauth-site) | ✅ منشور | `v0.2.0-hosting` |
+| Firestore rules + 26 index + Storage rules | ✅ منشور | `v0.3.5-env-key2-rules` |
+| Cloud Functions | ⛔ يحتاج `iam.serviceAccounts.ActAs` | — |
+
+حساب النشر المستخدم: `zest-870@zest-delivery-97e51.iam.gserviceaccount.com`
+(سر `KEY2` داخل بيئة GitHub المسماة `KEY2`).
+
 ### أخطاء 403 التي ظهرت فعليًا (تم التحقق منها في Actions)
 
 | الخطأ | السبب | الحل |
