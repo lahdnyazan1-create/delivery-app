@@ -343,16 +343,6 @@
       ]
     },
     {
-      "collectionGroup": "payableDisputes",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "entryId",
-          "order": "ASCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "notificationOutbox",
       "queryScope": "COLLECTION",
       "fields": [
