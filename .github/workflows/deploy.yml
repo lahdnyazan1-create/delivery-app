@@ -114,18 +114,32 @@ jobs:
           print(f"✅ مفتاح صالح: {data['client_email']} — نوع {data['type']}, مشروع {data['project_id']}")
           PY
 
+          EMAIL=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/sa.json'))['client_email'])")
+          echo "::notice title=حساب النشر::$EMAIL"
+          echo "DEPLOYER_EMAIL=$EMAIL" >> "$GITHUB_ENV"
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
           echo "GCLOUD_PROJECT=$FIREBASE_PROJECT" >> "$GITHUB_ENV"
           echo "CLOUDSDK_CORE_PROJECT=$FIREBASE_PROJECT" >> "$GITHUB_ENV"
 
       - name: تثبيت اعتماديات Cloud Functions
-        if: ${{ (github.event.inputs.target || 'all') == 'all' || github.event.inputs.target == 'functions' }}
+        if: ${{ contains(github.ref_name, '-functions') || github.event.inputs.target == 'functions' || github.event.inputs.target == 'all' }}
         run: npm ci --prefix functions
 
       - name: تحديد أهداف النشر
         id: targets
         run: |
-          case "${{ github.event.inputs.target || 'all' }}" in
+          TARGET="${{ github.event.inputs.target || '' }}"
+          if [ -z "$TARGET" ]; then
+            case "${GITHUB_REF_NAME:-}" in
+              *-rules*)     TARGET=rules ;;
+              *-functions*) TARGET=functions ;;
+              *-hosting*)   TARGET=hosting ;;
+              *)            TARGET=all ;;
+            esac
+          fi
+          echo "::notice title=الهدف::target = $TARGET"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          case "$TARGET" in
             all)       echo "only=firestore:rules,firestore:indexes,storage,functions,hosting" >> "$GITHUB_OUTPUT" ;;
             rules)     echo "only=firestore:rules,firestore:indexes,storage" >> "$GITHUB_OUTPUT" ;;
             functions) echo "only=functions" >> "$GITHUB_OUTPUT" ;;
