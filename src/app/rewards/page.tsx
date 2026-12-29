@@ -151,9 +151,9 @@ export default function RewardsPage() {
             </p>
             <div className="mb-3">
               <div className="mb-1 flex justify-between text-[11px] font-bold text-foreground-muted">
-                <span>مكافأة {data.progress.streakCount} طلبات</span>
+                <span>سلسلة {data.progress.streakCount} طلبات متتالية</span>
                 <span>
-                  {data.progress.deliveredOrders} طلب مكتمل — تبقّى {data.progress.remainingToStreak}
+                  الحالية {data.progress.currentStreak ?? 0} — تبقّى {data.progress.remainingToStreak}
                 </span>
               </div>
               <div className="h-2 overflow-hidden rounded-full bg-foreground/10">
@@ -167,7 +167,9 @@ export default function RewardsPage() {
                 />
               </div>
               <p className="mt-1.5 text-[11px] text-foreground-muted">
-                عند إكمالها تحصل على {data.progress.streakBonus} نقطة إضافية.
+                تُحتسب الطلبات متتالية إذا لم يفصل بينها أكثر من{" "}
+                {data.progress.streakWindowDays ?? 7} أيام. عند إكمال السلسلة تحصل على{" "}
+                {data.progress.streakBonus} نقطة إضافية.
               </p>
             </div>
             {data.progress.firstOrderBonus > 0 && (

@@ -715,6 +715,7 @@ function DriverDashboardContent() {
                   orderId={order.id}
                   enabled={features.chat.enabled}
                   closed={order.status === "Delivered" || order.status === "Cancelled" || order.status === "Rejected"}
+                  maxLength={features.chat.maxMessageLength}
                   title="محادثة العميل"
                 />
 

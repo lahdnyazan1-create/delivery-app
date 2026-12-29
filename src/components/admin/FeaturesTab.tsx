@@ -14,6 +14,8 @@ import { db } from "@/lib/firebase";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { updateFeatureSettings } from "@/lib/rewards";
+// ✅ الافتراضيات من مصدر واحد مشترك مع الخادم (بلا Firebase — ملف نقي)
+import { FEATURE_DEFAULTS } from "@/lib/featureDefaults";
 import { formatPrice } from "@/constants/currency";
 import {
   Sparkles, Store, Search as SearchIcon, Star, HandCoins, MessageSquare,
@@ -24,7 +26,7 @@ interface AdminFeatures {
   rewards: {
     enabled: boolean; programName: string; programDescription: string;
     pointsPerCurrency: number; minOrderForPoints: number; firstOrderBonus: number;
-    streakCount: number; streakBonus: number; referralBonus: number;
+    streakCount: number; streakBonus: number; streakWindowDays: number;
     campaignStart: number | null; campaignEnd: number | null; pointsExpiryDays: number;
     minRedeemPoints: number; pointValue: number; maxRedeemPointsPerOrder: number;
     maxRedeemPercentOfOrder: number; eligibleRestaurantIds: string[]; excludedRestaurantIds: string[];
@@ -49,42 +51,77 @@ interface AdminFeatures {
     enabled: boolean; suggestedAmounts: number[]; allowCustom: boolean;
     minAmount: number; maxAmount: number; timing: "checkout" | "after_delivery";
   };
-  chat: { enabled: boolean };
+  chat: { enabled: boolean; messagesPerMinute: number; maxMessageLength: number; maxPerOrder: number };
 }
 
+// ✅ نفس افتراضيات الخادم حرفياً: الميزات الجديدة معطّلة حتى موافقة الإدارة،
+//    و«التركيب مع العروض» و«السلسلة» لهما إعدادات حقيقية قابلة للتحكم.
 const DEFAULTS: AdminFeatures = {
   rewards: {
-    enabled: true, programName: "نقاط دُغْري",
-    programDescription: "اجمع نقاطاً مع كل طلب مكتمل واستبدلها خصماً على طلبك القادم.",
-    pointsPerCurrency: 1, minOrderForPoints: 15, firstOrderBonus: 50,
-    streakCount: 5, streakBonus: 100, referralBonus: 25,
-    campaignStart: null, campaignEnd: null, pointsExpiryDays: 180,
-    minRedeemPoints: 100, pointValue: 0.01, maxRedeemPointsPerOrder: 2000,
-    maxRedeemPercentOfOrder: 50, eligibleRestaurantIds: [], excludedRestaurantIds: [],
-    eligibleOrderTypes: "both", allowPickupEarn: true, allowCouponEarn: true,
-    allowStackWithPromos: true, campaigns: [],
+    enabled: FEATURE_DEFAULTS.rewards.enabled,
+    programName: FEATURE_DEFAULTS.rewards.programName,
+    programDescription: FEATURE_DEFAULTS.rewards.programDescription,
+    pointsPerCurrency: FEATURE_DEFAULTS.rewards.pointsPerCurrency,
+    minOrderForPoints: FEATURE_DEFAULTS.rewards.minOrderForPoints,
+    firstOrderBonus: FEATURE_DEFAULTS.rewards.firstOrderBonus,
+    streakCount: FEATURE_DEFAULTS.rewards.streakCount,
+    streakBonus: FEATURE_DEFAULTS.rewards.streakBonus,
+    streakWindowDays: FEATURE_DEFAULTS.rewards.streakWindowDays,
+    campaignStart: FEATURE_DEFAULTS.rewards.campaignStart,
+    campaignEnd: FEATURE_DEFAULTS.rewards.campaignEnd,
+    pointsExpiryDays: FEATURE_DEFAULTS.rewards.pointsExpiryDays,
+    minRedeemPoints: FEATURE_DEFAULTS.rewards.minRedeemPoints,
+    pointValue: FEATURE_DEFAULTS.rewards.pointValue,
+    maxRedeemPointsPerOrder: FEATURE_DEFAULTS.rewards.maxRedeemPointsPerOrder,
+    maxRedeemPercentOfOrder: FEATURE_DEFAULTS.rewards.maxRedeemPercentOfOrder,
+    eligibleRestaurantIds: [],
+    excludedRestaurantIds: [],
+    eligibleOrderTypes: FEATURE_DEFAULTS.rewards.eligibleOrderTypes,
+    allowPickupEarn: FEATURE_DEFAULTS.rewards.allowPickupEarn,
+    allowCouponEarn: FEATURE_DEFAULTS.rewards.allowCouponEarn,
+    allowStackWithPromos: FEATURE_DEFAULTS.rewards.allowStackWithPromos,
+    campaigns: [],
   },
   pickup: {
-    enabled: true, enabledRestaurantIds: [], disabledRestaurantIds: [],
-    fee: 0, minOrder: 0, defaultPrepMinutes: 20, allowScheduled: true, pausedUntil: null,
+    enabled: FEATURE_DEFAULTS.pickup.enabled,
+    enabledRestaurantIds: [],
+    disabledRestaurantIds: [],
+    fee: FEATURE_DEFAULTS.pickup.fee,
+    minOrder: FEATURE_DEFAULTS.pickup.minOrder,
+    defaultPrepMinutes: FEATURE_DEFAULTS.pickup.defaultPrepMinutes,
+    allowScheduled: FEATURE_DEFAULTS.pickup.allowScheduled,
+    pausedUntil: null,
   },
   search: {
-    enabled: true,
-    enabledFilters: ["openNow", "delivery", "pickup", "cuisine", "price", "rating", "offers"],
-    enabledSorts: ["featured", "rating", "popular", "priceAsc", "priceDesc", "newest"],
-    suggestionsEnabled: true, recentSearchesSize: 6, featuredRestaurantIds: [],
+    enabled: FEATURE_DEFAULTS.search.enabled,
+    enabledFilters: [...FEATURE_DEFAULTS.search.enabledFilters],
+    enabledSorts: [...FEATURE_DEFAULTS.search.enabledSorts],
+    suggestionsEnabled: FEATURE_DEFAULTS.search.suggestionsEnabled,
+    recentSearchesSize: FEATURE_DEFAULTS.search.recentSearchesSize,
+    featuredRestaurantIds: [],
   },
   ratings: {
-    restaurantEnabled: true, driverEnabled: true,
-    restaurantSubScores: ["foodQuality", "orderAccuracy", "packaging"],
-    driverSubScores: ["communication", "punctuality", "professionalism"],
-    allowReport: true, autoHideAfterReports: 3,
+    restaurantEnabled: FEATURE_DEFAULTS.ratings.restaurantEnabled,
+    driverEnabled: FEATURE_DEFAULTS.ratings.driverEnabled,
+    restaurantSubScores: [...FEATURE_DEFAULTS.ratings.restaurantSubScores],
+    driverSubScores: [...FEATURE_DEFAULTS.ratings.driverSubScores],
+    allowReport: FEATURE_DEFAULTS.ratings.allowReport,
+    autoHideAfterReports: FEATURE_DEFAULTS.ratings.autoHideAfterReports,
   },
   tips: {
-    enabled: true, suggestedAmounts: [2, 5, 10], allowCustom: true,
-    minAmount: 0, maxAmount: 100, timing: "checkout",
+    enabled: FEATURE_DEFAULTS.tips.enabled,
+    suggestedAmounts: [...FEATURE_DEFAULTS.tips.suggestedAmounts],
+    allowCustom: FEATURE_DEFAULTS.tips.allowCustom,
+    minAmount: FEATURE_DEFAULTS.tips.minAmount,
+    maxAmount: FEATURE_DEFAULTS.tips.maxAmount,
+    timing: FEATURE_DEFAULTS.tips.timing,
   },
-  chat: { enabled: false },
+  chat: {
+    enabled: FEATURE_DEFAULTS.chat.enabled,
+    messagesPerMinute: FEATURE_DEFAULTS.chat.messagesPerMinute,
+    maxMessageLength: FEATURE_DEFAULTS.chat.maxMessageLength,
+    maxPerOrder: FEATURE_DEFAULTS.chat.maxPerOrder,
+  },
 };
 
 function Field({
@@ -131,6 +168,11 @@ export function FeaturesTab() {
   const { restaurants } = useAppStore();
   const toast = useToastStore();
   const [data, setData] = useState<AdminFeatures>(DEFAULTS);
+  /**
+   * ✅ الحفظ «دمج فقط»: نرسل فقط الحقول التي عدّلها المدير، فلا تُعاد كتابة
+   *    بقية الإعدادات من نسخة قديمة (كان الحفظ يرسل الكائن كاملاً).
+   */
+  const [dirty, setDirty] = useState<Partial<Record<keyof AdminFeatures, Record<string, unknown>>>>({});
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -154,6 +196,7 @@ export function FeaturesTab() {
       } else {
         setData(DEFAULTS);
       }
+      setDirty({});
       setStatus("ready");
     } catch {
       setStatus("error");
@@ -165,8 +208,10 @@ export function FeaturesTab() {
     load();
   }, []);
 
-  const patch = <K extends keyof AdminFeatures>(key: K, value: Partial<AdminFeatures[K]>) =>
+  const patch = <K extends keyof AdminFeatures>(key: K, value: Partial<AdminFeatures[K]>) => {
     setData((prev) => ({ ...prev, [key]: { ...prev[key], ...value } }));
+    setDirty((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...(value as Record<string, unknown>) } }));
+  };
 
   const restaurantName = useMemo(() => {
     const map = new Map(restaurants.map((r) => [r.id, r.name]));
@@ -174,16 +219,21 @@ export function FeaturesTab() {
   }, [restaurants]);
 
   const save = async () => {
+    if (Object.keys(dirty).length === 0) {
+      toast.info("لا توجد تغييرات للحفظ");
+      return;
+    }
     setSaving(true);
     setError("");
-    const result = await updateFeatureSettings(data as unknown as Record<string, unknown>);
+    const result = await updateFeatureSettings(dirty);
     setSaving(false);
     if (!result.ok) {
       setError(result.message);
       toast.error(result.message);
       return;
     }
-    toast.success("تم حفظ إعدادات الميزات");
+    setDirty({});
+    toast.success("تم حفظ التغييرات");
     load();
   };
 
@@ -288,6 +338,9 @@ export function FeaturesTab() {
           </Field>
           <Field label="مكافأة السلسلة (نقطة)">
             <NumberInput value={data.rewards.streakBonus} onChange={(v) => patch("rewards", { streakBonus: v })} />
+          </Field>
+          <Field label="نافذة السلسلة (أيام)" hint="أقصى فاصل بين طلبين ليُحتسبا متتاليين">
+            <NumberInput value={data.rewards.streakWindowDays} min={1} max={365} onChange={(v) => patch("rewards", { streakWindowDays: v })} />
           </Field>
           <Field label="نقاط لكل أصغر وحدة استبدال" hint={`قيمة النقطة = ${formatPrice(data.rewards.pointValue)}`}>
             <NumberInput value={data.rewards.pointValue} min={0.01} max={1} step={0.01} onChange={(v) => patch("rewards", { pointValue: v })} />
@@ -655,6 +708,17 @@ export function FeaturesTab() {
           تقدير التكلفة في <code className="rounded bg-secondary px-1">docs/CHAT_COST_STUDY_AR.md</code>.
         </p>
         <Switch label="تفعيل محادثة الطلب" checked={data.chat.enabled} onChange={(v) => patch("chat", { enabled: v })} />
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          <Field label="حد الرسائل/الدقيقة (لكل مرسل)" hint="حدّ موزّع في Firestore يعمل بين كل النسخ">
+            <NumberInput value={data.chat.messagesPerMinute} min={1} max={60} onChange={(v) => patch("chat", { messagesPerMinute: v })} />
+          </Field>
+          <Field label="أقصى طول للرسالة (حرف)" hint="50-2000">
+            <NumberInput value={data.chat.maxMessageLength} min={50} max={2000} onChange={(v) => patch("chat", { maxMessageLength: v })} />
+          </Field>
+          <Field label="سقف رسائل الطلب الواحد" hint="عدّاد يومي لكل طلب">
+            <NumberInput value={data.chat.maxPerOrder} min={1} max={500} onChange={(v) => patch("chat", { maxPerOrder: v })} />
+          </Field>
+        </div>
       </section>
 
       <div className="flex justify-end">

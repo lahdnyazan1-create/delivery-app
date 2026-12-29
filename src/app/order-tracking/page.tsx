@@ -414,6 +414,7 @@ export default function OrderTrackingPage() {
           orderId={activeOrder.id}
           enabled={features.chat.enabled}
           closed={isCancelled || activeOrder.status === "Delivered" || activeOrder.status === "Rejected"}
+          maxLength={features.chat.maxMessageLength}
           title="محادثة الطلب (المطعم/المندوب)"
         />
       </div>

@@ -39,11 +39,14 @@ export function OrderChat({
   enabled,
   closed,
   title = "محادثة الطلب",
+  maxLength = 500,
 }: {
   orderId: string;
   enabled: boolean;
   closed: boolean;
   title?: string;
+  /** أقصى طول رسالة كما هو مضبوط في إعدادات الإدارة (الخادم يفرضه أيضاً). */
+  maxLength?: number;
 }) {
   const { user } = useAppStore();
   const [open, setOpen] = useState(false);
@@ -176,7 +179,7 @@ export function OrderChat({
                   <div className="flex items-end gap-2">
                     <textarea
                       value={draft}
-                      onChange={(e) => setDraft(e.target.value.slice(0, 500))}
+                      onChange={(e) => setDraft(e.target.value.slice(0, maxLength))}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
@@ -201,6 +204,7 @@ export function OrderChat({
                   <p className="mt-1.5 flex items-start gap-1 text-[9px] text-foreground-muted">
                     <Info className="mt-0.5 size-2.5 shrink-0" />
                     للاستفسارات المتعلقة بالطلب فقط — لا تشارك بياناتك البنكية أو كلمات المرور.
+                    (الحد: {maxLength} حرف، وتُغلق المحادثة عند انتهاء الطلب)
                   </p>
                 </>
               )}

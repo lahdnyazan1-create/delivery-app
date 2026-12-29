@@ -258,7 +258,10 @@ service cloud.firestore {
     match /platformSettings/{docId} {
       // ✅ general عام (رسالة الصيانة/الدعم)، finance للإدارة/المالية فقط.
       allow read: if docId == 'general' || isFinance();
-      allow write: if isAdmin();
+      // ✅ لا كتابة من المتصفح إطلاقاً: كل تعديل يمرّ عبر دوال الخادم
+      //    (updatePlatformSettings / updateFeatureSettings) للتحقق والتدقيق.
+      //    كان isAdmin() يسمح بتجاوز التحقق وكتابة features/finance مباشرة.
+      allow write: if false;
     }
 
     // ✅ محفظة المنصة (العمولات) — قراءة أدمن فقط، كتابة من الدوال

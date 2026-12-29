@@ -332,7 +332,9 @@ function VendorDashboardContent() {
                   <OrderChat
                     orderId={order.id}
                     enabled={features.chat.enabled}
+                    /* القائمة تعرض الطلبات النشطة فقط؛ والخادم يرفض أي رسالة على طلب مغلق */
                     closed={false}
+                    maxLength={features.chat.maxMessageLength}
                     title="محادثة الطلب"
                   />
                 )}

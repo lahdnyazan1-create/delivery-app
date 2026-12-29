@@ -47,9 +47,14 @@ export interface RewardsOverview {
   progress: {
     deliveredOrders: number;
     streakCount: number;
+    /** طول السلسلة الحالية فعلياً (طلبات متتالية داخل النافذة الزمنية) */
+    currentStreak?: number;
+    streakWindowDays?: number;
     remainingToStreak: number;
     streakBonus: number;
+    streakEligible?: boolean;
     firstOrderBonus: number;
+    firstOrderAvailable?: boolean;
   };
   campaigns: Array<{ id: string; name: string; multiplier: number; startAt: number | null; endAt: number | null }>;
   ledger: RewardsLedgerEntry[];
