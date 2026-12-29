@@ -1,0 +1,146 @@
+name: Deploy (Firebase)
+
+# ✅ نشر يدوي فقط — لا نشر تلقائي على كل push.
+#    الأمان: النشر يحتاج كتابة "DEPLOY" في خانة التأكيد، وبيئة GitHub
+#    `production` (يمكن تقييدها بموافقة مراجعين)، والمفاتيح في Secrets فقط.
+#
+#    ملاحظة مهمة: هذا الملف يجب أن يكون على الفرع الافتراضي (main) ليظهر زر
+#    التشغيل في تبويب Actions. حتى يُدمج، التشغيل المتاح هو
+#    `bash scripts/deploy.sh` من جهازك أو من أي بيئة تملك مفاتيح Firebase.
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "ما الذي ننشره؟"
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - functions
+          - rules
+          - indexes
+          - storage
+          - hosting
+      project_id:
+        description: "معرّف مشروع Firebase (اتركه فارغاً لاستخدام السر FIREBASE_PROJECT_ID)"
+        required: false
+        type: string
+      confirm:
+        description: 'للحماية: اكتب DEPLOY بحروف كبيرة'
+        required: true
+        type: string
+
+concurrency:
+  group: firebase-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # مطلوب عند استخدام Workload Identity Federation بدل مفتاح ثابت
+
+jobs:
+  deploy:
+    name: Firebase deploy
+    if: ${{ github.event.inputs.confirm == 'DEPLOY' }}
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      # لا يمكن قراءة secrets داخل if مباشرة — نمرّرها كمتغيرات بيئة ونفحصها هنا
+      GCP_WIF_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SA: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+    steps:
+      - name: رفض النشر من غير main
+        if: ${{ github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::النشر مسموح من الفرع main فقط (الفرع الحالي: ${GITHUB_REF})."
+          exit 1
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            functions/package-lock.json
+
+      # ✅ الخيار الموصى به: Workload Identity Federation (بلا مفتاح ثابت في GitHub)
+      #    يُفعّل تلقائياً إذا وُجد السرّان GCP_WORKLOAD_IDENTITY_PROVIDER و GCP_SERVICE_ACCOUNT.
+      - name: Auth (Workload Identity Federation)
+        id: auth_wif
+        if: ${{ env.GCP_WIF_PROVIDER != '' && env.GCP_SA != '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      # ✅ البديل: مفتاح حساب خدمة JSON مخزّن في Secrets (يُفضّل تدويره دورياً)
+      - name: Auth (Service Account JSON)
+        id: auth_json
+        if: ${{ env.GCP_WIF_PROVIDER == '' || env.GCP_SA == '' }}
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+
+      - name: Install functions dependencies
+        run: npm ci --prefix functions
+
+      - name: تحديد المشروع
+        id: project
+        env:
+          INPUT_PROJECT: ${{ github.event.inputs.project_id }}
+          SECRET_PROJECT: ${{ secrets.FIREBASE_PROJECT_ID }}
+        run: |
+          PROJECT="${INPUT_PROJECT:-$SECRET_PROJECT}"
+          if [ -z "$PROJECT" ]; then
+            echo "::error::لا يوجد معرّف مشروع. أضف السر FIREBASE_PROJECT_ID أو املأ الخانة."
+            exit 1
+          fi
+          echo "project=$PROJECT" >> "$GITHUB_OUTPUT"
+          echo "المشروع المستهدف: $PROJECT"
+
+      - name: بناء الدوال وقواعد التحقق قبل النشر
+        run: |
+          npm run build --prefix functions
+          node -e "JSON.parse(require('fs').readFileSync('firestore.indexes.json','utf8')); console.log('firestore.indexes.json صالح')"
+
+      - name: تحديد هدف النشر
+        id: only
+        env:
+          TARGET: ${{ github.event.inputs.target }}
+        run: |
+          case "$TARGET" in
+            functions) ONLY="functions" ;;
+            rules) ONLY="firestore:rules" ;;
+            indexes) ONLY="firestore:indexes" ;;
+            storage) ONLY="storage" ;;
+            hosting) ONLY="hosting" ;;
+            *) ONLY="functions,firestore:rules,firestore:indexes,storage" ;;
+          esac
+          echo "only=$ONLY" >> "$GITHUB_OUTPUT"
+          echo "سيُنشر: $ONLY"
+
+      - name: Firebase deploy
+        env:
+          # اختياري: إن أضفت FIREBASE_TOKEN (CI token) سيُستخدم بدل ADC.
+          FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}
+        run: |
+          npx --yes firebase-tools@13 deploy \
+            --only "${{ steps.only.outputs.only }}" \
+            --project "${{ steps.project.outputs.project }}" \
+            --non-interactive
+
+      - name: ملاحظات ما بعد النشر
+        run: |
+          cat <<'TXT'
+          ✅ تم النشر. خطوات تبقى يدوية في Google Cloud / Firebase Console:
+          1. TTL: idempotencyKeys (24h), reportLocks (2m), rateLimits (نافذتان).
+          2. App Check enforcement بعد اختبار التطبيقات (ENFORCE_APP_CHECK=true).
+          3. تشغيل ترحيل العمولات: preview → move → cleanup → verify من لوحة الإدارة.
+          4. مراقبة notificationOutbox (queued/dead) في أول 24 ساعة.
+          TXT
