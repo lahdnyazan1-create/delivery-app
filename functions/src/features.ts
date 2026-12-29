@@ -9,6 +9,16 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import { initializeApp, getApps } from "firebase-admin/app";
 import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { isFinanceRole, isFullAdminRole } from "./permissions";
+// ✅ حدود المعدّل موحّدة في وحدة واحدة (في الذاكرة + موزّعة في Firestore)
+import { assertRateLimit, assertDurableRateLimit, bumpResourceCounter } from "./rateLimit";
+import { finalizePromoRedemption } from "./promo";
+// ✅ القيم الافتراضية الموحّدة + منطق النقاط النقي (قابل للاختبار مباشرة)
+import { FEATURE_DEFAULTS } from "./featureDefaults";
+import {
+  computeEarnedPoints,
+  streakLength,
+  type PointsConfig,
+} from "./pointsLogic";
 
 // index.ts يستدعي initializeApp أيضاً — نضمن عدم التكرار أياً كان ترتيب التحميل
 if (!getApps().length) initializeApp();
@@ -21,91 +31,17 @@ const round2 = (n: unknown) => Math.round((Number.isFinite(Number(n)) ? Number(n
 const clampInt = (n: unknown, min: number, max: number) =>
   Math.min(max, Math.max(min, Math.floor(Number(n) || 0)));
 
-/** حدّ معدّل بسيط في الذاكرة (نسخة الدالة الواحدة) — طبقة إضافية لا替代 تحقق المنطق. */
-const buckets = new Map<string, { count: number; resetAt: number }>();
+/** حدّ في الذاكرة كطبقة أولى فقط (لمنع إغراق النسخة الواحدة). */
 function rateLimit(uid: string, action: string, max: number, windowMs: number) {
-  const key = `${uid}:${action}`;
-  const now = Date.now();
-  const b = buckets.get(key);
-  if (!b || now > b.resetAt) {
-    buckets.set(key, { count: 1, resetAt: now + windowMs });
-    return;
-  }
-  if (++b.count > max) throw new HttpsError("resource-exhausted", "محاولات كثيرة — أعد المحاولة بعد قليل");
+  assertRateLimit(uid, action, max, windowMs);
 }
 
 // ---------------------------------------------------------------------------
-// الإعدادات الافتراضية — مصدر واحد، والواجهة تقرأ نسخة مطابقة من src/lib/features
+// الإعدادات الافتراضية — مصدر واحد مشترك مع الواجهة (featureDefaults)
 // ---------------------------------------------------------------------------
 export const FEATURES_DOC = "platformSettings/features";
 
-export const DEFAULT_FEATURES = {
-  version: 1,
-  rewards: {
-    enabled: true,
-    programName: "نقاط دُغْري",
-    programDescription: "اجمع نقاطاً مع كل طلب مكتمل واستبدلها خصماً على طلبك القادم.",
-    pointsPerCurrency: 1,          // نقطة لكل 1 ₪ من قيمة الطعام
-    minOrderForPoints: 15,         // أقل قيمة طلب مؤهلة
-    firstOrderBonus: 50,
-    streakCount: 5,
-    streakBonus: 100,
-    referralBonus: 25,
-    campaignStart: null as number | null,
-    campaignEnd: null as number | null,
-    pointsExpiryDays: 180,
-    minRedeemPoints: 100,
-    pointValue: 0.01,              // قيمة النقطة بالشيكل عند الاستبدال
-    maxRedeemPointsPerOrder: 2000,
-    maxRedeemPercentOfOrder: 50,   // سقف الخصم كنسبة من قيمة الطعام
-    eligibleRestaurantIds: [] as string[],
-    excludedRestaurantIds: [] as string[],
-    eligibleOrderTypes: "both" as "delivery" | "pickup" | "both",
-    allowPickupEarn: true,
-    allowCouponEarn: true,
-    allowStackWithPromos: true,
-    campaigns: [] as Array<{
-      id: string; name: string; multiplier: number;
-      startAt: number | null; endAt: number | null;
-      restaurantIds: string[]; enabled: boolean;
-    }>,
-  },
-  pickup: {
-    enabled: true,
-    enabledRestaurantIds: [] as string[],  // فارغة = كل المطاعم المفعّلة
-    disabledRestaurantIds: [] as string[],
-    fee: 0,
-    minOrder: 0,
-    defaultPrepMinutes: 20,
-    allowScheduled: true,
-    pausedUntil: null as number | null,
-  },
-  search: {
-    enabled: true,
-    enabledFilters: ["openNow", "delivery", "pickup", "cuisine", "price", "rating", "offers"] as string[],
-    enabledSorts: ["rating", "popular", "priceAsc", "priceDesc", "newest"] as string[],
-    suggestionsEnabled: true,
-    recentSearchesSize: 6,
-    featuredRestaurantIds: [] as string[],
-  },
-  ratings: {
-    restaurantEnabled: true,
-    driverEnabled: true,
-    restaurantSubScores: ["foodQuality", "orderAccuracy", "packaging"] as string[],
-    driverSubScores: ["communication", "punctuality", "professionalism"] as string[],
-    allowReport: true,
-    autoHideAfterReports: 3,
-  },
-  tips: {
-    enabled: true,
-    suggestedAmounts: [2, 5, 10] as number[],
-    allowCustom: true,
-    minAmount: 0,
-    maxAmount: 100,
-    timing: "checkout" as "checkout" | "after_delivery",
-  },
-  chat: { enabled: true },
-};
+export const DEFAULT_FEATURES = FEATURE_DEFAULTS;
 
 type DeepPartial<T> = { [K in keyof T]?: T[K] extends object ? DeepPartial<T[K]> : T[K] };
 
@@ -167,147 +103,231 @@ function expiryFor(cfg: typeof DEFAULT_FEATURES.rewards, now: Date): Timestamp |
   return Timestamp.fromMillis(now.getTime() + days * 86_400_000);
 }
 
-function restaurantEligible(cfg: typeof DEFAULT_FEATURES.rewards, restaurantId: string): boolean {
-  if (cfg.excludedRestaurantIds.includes(restaurantId)) return false;
-  if (cfg.eligibleRestaurantIds.length > 0) return cfg.eligibleRestaurantIds.includes(restaurantId);
-  return true;
+/** سجل كتابات جاهز للتنفيذ بعد اكتمال كل القراءات داخل المعاملة. */
+export interface PreparedPointWrites {
+  writes: Array<{ ref: FirebaseFirestore.DocumentReference; data: Record<string, unknown> }>;
+  totalPoints: number;
+  userId: string;
+  breakdown?: Record<string, unknown>;
 }
 
-function activeCampaignMultiplier(cfg: typeof DEFAULT_FEATURES.rewards, restaurantId: string, nowMs: number): number {
-  let mult = 1;
-  for (const c of cfg.campaigns || []) {
-    if (!c?.enabled) continue;
-    if (c.startAt && nowMs < c.startAt) continue;
-    if (c.endAt && nowMs > c.endAt) continue;
-    if (Array.isArray(c.restaurantIds) && c.restaurantIds.length > 0
-        && !c.restaurantIds.includes(restaurantId)) continue;
-    const m = Number(c.multiplier) || 1;
-    if (m > 0 && m <= 10) mult = Math.max(mult, m);
-  }
-  return mult;
-}
-
-/** الحساب الأساسي لنقاط طلب مُسلَّم. يُستدعى بعد التسليم فقط. */
-export function computeOrderPoints(params: {
-  cfg: typeof DEFAULT_FEATURES.rewards;
-  order: Record<string, any>;
-  deliveredCountBefore: number;
-  nowMs: number;
-}): { base: number; bonuses: Array<{ type: string; points: number; reason: string }>; multiplier: number; reason: string } {
-  const { cfg, order, deliveredCountBefore, nowMs } = params;
-  const bonuses: Array<{ type: string; points: number; reason: string }> = [];
-  if (!cfg.enabled) return { base: 0, bonuses, multiplier: 1, reason: "البرنامج معطّل" };
-
-  const mode = order.fulfillmentMode === "pickup" ? "pickup" : "delivery";
-  if (mode === "pickup" && !cfg.allowPickupEarn) return { base: 0, bonuses, multiplier: 1, reason: "طلبات الاستلام غير مؤهلة" };
-  if (cfg.eligibleOrderTypes !== "both" && cfg.eligibleOrderTypes !== mode) {
-    return { base: 0, bonuses, multiplier: 1, reason: "نوع الطلب غير مؤهل" };
-  }
-  if (!restaurantEligible(cfg, String(order.restaurantId || ""))) {
-    return { base: 0, bonuses, multiplier: 1, reason: "المطعم غير مشارك" };
-  }
-  if (cfg.campaignStart && nowMs < cfg.campaignStart) return { base: 0, bonuses, multiplier: 1, reason: "الحملة لم تبدأ" };
-  if (cfg.campaignEnd && nowMs > cfg.campaignEnd) return { base: 0, bonuses, multiplier: 1, reason: "انتهت الحملة" };
-
-  const foodValue = round2(Number(order.subtotal || 0) - Number(order.discount || 0));
-  if (foodValue < cfg.minOrderForPoints) {
-    return { base: 0, bonuses, multiplier: 1, reason: "قيمة الطلب أقل من الحد الأدنى" };
-  }
-  if (order.promoCode && !cfg.allowCouponEarn) {
-    return { base: 0, bonuses, multiplier: 1, reason: "الكوبون لا يجمع مع النقاط" };
-  }
-
-  const multiplier = activeCampaignMultiplier(cfg, String(order.restaurantId || ""), nowMs);
-  const base = Math.floor(foodValue * Math.max(0, Number(cfg.pointsPerCurrency) || 0) * multiplier);
-
-  if (deliveredCountBefore === 0 && cfg.firstOrderBonus > 0) {
-    bonuses.push({ type: "FIRST_ORDER", points: clampInt(cfg.firstOrderBonus, 0, 10_000), reason: "مكافأة أول طلب" });
-  }
-  const streak = clampInt(cfg.streakCount, 0, 100);
-  if (streak > 0 && cfg.streakBonus > 0 && (deliveredCountBefore + 1) % streak === 0) {
-    bonuses.push({ type: "STREAK", points: clampInt(cfg.streakBonus, 0, 10_000), reason: `مكافأة ${streak} طلبات` });
-  }
-  return { base, bonuses, multiplier, reason: multiplier > 1 ? `مضاعف الحملة ×${multiplier}` : "نقاط الطلب" };
+/** تنفيذ الكتابات المُحضَّرة — لا قراءات هنا إطلاقاً. */
+export function applyPreparedPointWrites(
+  t: FirebaseFirestore.Transaction,
+  prepared: PreparedPointWrites | null,
+): number {
+  if (!prepared) return 0;
+  for (const write of prepared.writes) t.set(write.ref, write.data, { merge: true });
+  return prepared.totalPoints;
 }
 
 /**
- * المرحلة الأولى من منح النقاط: قراءة فقط (يجب أن تُنفَّذ قبل أي كتابة داخل
- * المعاملة — Firestore يمنع قراءة معاملات بعد كتابة). ترجع null إذا لا نقاط.
+ * المرحلة 1 من منح نقاط الطلب: **قراءات فقط** (Firestore يمنع قراءة معاملات
+ * بعد أول كتابة). تُرجع الكتابات جاهزة للتنفيذ في المرحلة 2.
+ *
+ * إصلاحات هذه المراجعة:
+ *  • لا يوجد طرح "-1" على عدّاد الطلبات: الاستعلام لا يتضمن الطلب الجاري
+ *    (حالته ليست Delivered بعد) فالعدد الناتج هو «الطلبات السابقة» فعلياً.
+ *  • مكافأة أول طلب تُمنح مرة واحدة لكل عميل عبر علامة معاملاتية
+ *    `pointsLedger/first_{uid}` + شرط عدم وجود طلب مُسلَّم سابق.
+ *  • السلسلة تُحسب من أوقات تسليم حقيقية بسقف فاصل زمني قابل للضبط
+ *    (وليست «كل N طلبات»).
  */
-export interface PreparedOrderPoints {
-  earnRef: FirebaseFirestore.DocumentReference;
-  accountRef: FirebaseFirestore.DocumentReference;
-  userId: string;
-  orderId: string;
-  entry: Record<string, unknown>;
-  totalPoints: number;
-  after: number;
-}
-
 export async function prepareOrderPoints(
   t: FirebaseFirestore.Transaction,
   params: { orderId: string; order: Record<string, any>; userId: string; now: Timestamp },
-): Promise<PreparedOrderPoints | null> {
+): Promise<PreparedPointWrites | null> {
   const { orderId, order, userId, now } = params;
   const cfg = await loadFeatures();
-  if (!cfg.rewards.enabled) return null;
+  const rewardsCfg = cfg.rewards;
+  if (!rewardsCfg.enabled) return null;
 
-  const earnId = `earn_${orderId}`;
-  const earnRef = db.doc(`${POINTS_LEDGER}/${earnId}`);
-  const existing = await t.get(earnRef);
-  if (existing.exists) return null;
+  const earnRef = db.doc(`${POINTS_LEDGER}/earn_${orderId}`);
+  if ((await t.get(earnRef)).exists) return null;
 
-  // عدد الطلبات المُسلَّمة سابقاً — استعلام تجميعي خارج المعاملة (قراءة فقط)
-  const deliveredSnap = await db.collection("orders")
-    .where("userId", "==", userId).where("status", "==", "Delivered").count().get();
-  const deliveredCountBefore = Math.max(0, deliveredSnap.data().count - 1);
+  // عدد الطلبات المُسلَّمة **السابقة** — الطلب الجاري لم يصل Delivered بعد
+  const priorDeliveredSnap = await db.collection("orders")
+    .where("userId", "==", userId)
+    .where("status", "==", "Delivered")
+    .count()
+    .get();
+  const priorDeliveredCount = Math.max(0, priorDeliveredSnap.data().count);
 
-  const calc = computeOrderPoints({ cfg: cfg.rewards, order, deliveredCountBefore, nowMs: now.toMillis() });
-  const totalPoints = calc.base + calc.bonuses.reduce((sum, b) => sum + b.points, 0);
-  if (totalPoints <= 0) return null;
+  // علامة «مُنحت مكافأة أول طلب» — قراءة معاملاتية تمنع المنح المزدوج
+  const firstMarkerRef = db.doc(`${POINTS_LEDGER}/first_${userId}`);
+  const firstMarkerSnap = await t.get(firstMarkerRef);
+  const firstOrderBonusGranted = firstMarkerSnap.exists;
+
+  // أوقات تسليم آخر الطلبات لقياس السلسلة المتتالية (قراءة قبل أي كتابة)
+  const streakTarget = clampInt(rewardsCfg.streakCount, 0, 100);
+  let priorDeliveredAt: number[] = [];
+  if (streakTarget >= 2 && rewardsCfg.streakBonus > 0) {
+    const recent = await db.collection("orders")
+      .where("userId", "==", userId)
+      .where("status", "==", "Delivered")
+      .orderBy("deliveredAt", "desc")
+      .limit(Math.min(streakTarget, 30))
+      .get();
+    priorDeliveredAt = recent.docs
+      .map((doc) => {
+        const value = doc.data()?.deliveredAt;
+        return typeof value?.toMillis === "function" ? value.toMillis() : Number(value) || 0;
+      })
+      .filter((ms) => ms > 0);
+  }
+
+  const mode = order.fulfillmentMode === "pickup" ? "pickup" : "delivery";
+  const calc = computeEarnedPoints(
+    rewardsCfg as unknown as PointsConfig,
+    {
+      foodValue: round2(Number(order.subtotal || 0) - Number(order.discount || 0)),
+      restaurantId: String(order.restaurantId || ""),
+      fulfillmentMode: mode,
+      hasPromoCode: Boolean(order.promoCode),
+    },
+    {
+      priorDeliveredCount,
+      firstOrderBonusGranted,
+      streakLength: streakLength(priorDeliveredAt, now.toMillis(), rewardsCfg.streakWindowDays),
+      nowMs: now.toMillis(),
+    },
+  );
+
+  if (!calc.eligible || calc.total <= 0) return null;
 
   const accountRef = db.doc(`${REWARD_ACCOUNTS}/${userId}`);
   const accountSnap = await t.get(accountRef);
   const before = Math.max(0, Number(accountSnap.data()?.pointsBalance || 0));
-  const after = before + totalPoints;
-  const expiresAt = expiryFor(cfg.rewards, now.toDate());
+  const after = before + calc.total;
+  const expiresAt = expiryFor(rewardsCfg, now.toDate());
+  const grantsFirstOrder = calc.bonuses.some((bonus) => bonus.type === "FIRST_ORDER");
+  const grantsStreak = calc.bonuses.some((bonus) => bonus.type === "STREAK");
+
+  const writes: PreparedPointWrites["writes"] = [
+    {
+      ref: earnRef,
+      data: {
+        id: earnRef.id, userId, orderId, type: "EARN", points: calc.total,
+        basePoints: calc.base,
+        balanceBefore: before, balanceAfter: after,
+        reason: calc.reason, source: mode === "pickup" ? "pickup_completed" : "order_delivered",
+        breakdown: {
+          base: calc.base,
+          multiplier: calc.multiplier,
+          bonuses: calc.bonuses,
+          streakLength: streakLength(priorDeliveredAt, now.toMillis(), rewardsCfg.streakWindowDays),
+          priorDeliveredCount,
+        },
+        expiresAt, expiresAtMs: expiresAt ? expiresAt.toMillis() : null, expired: false,
+        idempotencyKey: earnRef.id, createdAt: now,
+      },
+    },
+    {
+      ref: accountRef,
+      data: {
+        userId, pointsBalance: after,
+        lifetimeEarned: FieldValue.increment(calc.total),
+        lastEarnAt: now, updatedAt: now,
+      },
+    },
+    {
+      ref: db.doc(`users/${userId}`),
+      data: { points: after, updatedAt: now },
+    },
+  ];
+
+  // ✅ علامة أحادية لمنح مكافأة أول طلب — لا يمكن منحها مرتين
+  if (grantsFirstOrder) {
+    writes.push({
+      ref: firstMarkerRef,
+      data: {
+        id: firstMarkerRef.id, userId, type: "FIRST_ORDER_MARKER",
+        orderId, grantedPoints: calc.bonuses
+          .filter((bonus) => bonus.type === "FIRST_ORDER")
+          .reduce((sum, bonus) => sum + bonus.points, 0),
+        createdAt: now,
+      },
+    });
+  }
+  if (grantsStreak) {
+    writes.push({
+      ref: db.doc(`${REWARD_ACCOUNTS}/${userId}`),
+      data: { lastStreakAt: now },
+    });
+  }
 
   return {
-    earnRef,
-    accountRef,
+    writes,
+    totalPoints: calc.total,
     userId,
-    orderId,
-    totalPoints,
-    after,
-    entry: {
-      id: earnId, userId, orderId, type: "EARN", points: totalPoints,
-      balanceBefore: before, balanceAfter: after,
-      reason: calc.reason, source: "order_delivered",
-      breakdown: { base: calc.base, multiplier: calc.multiplier, bonuses: calc.bonuses },
-      expiresAt, expiresAtMs: expiresAt ? expiresAt.toMillis() : null, expired: false,
-      idempotencyKey: earnId, createdAt: now,
+    breakdown: {
+      base: calc.base,
+      multiplier: calc.multiplier,
+      bonuses: calc.bonuses,
+      priorDeliveredCount,
+      streakLength: streakLength(priorDeliveredAt, now.toMillis(), rewardsCfg.streakWindowDays),
+      firstOrderBonusGranted,
     },
   };
 }
 
-/** المرحلة الثانية: كتابة القيود (تُنفَّذ بعد كل القراءات). */
-export function applyOrderPoints(
+/**
+ * إرجاع النقاط المستبدلة عند إلغاء/رفض الطلب — قراءات فقط، ثم تُنفَّذ
+ * الكتابات في المرحلة 2. idempotent بمعرّف `refund_{orderId}`.
+ */
+export async function prepareRedeemRefund(
   t: FirebaseFirestore.Transaction,
-  prepared: PreparedOrderPoints | null,
-  now: Timestamp,
-): number {
-  if (!prepared) return 0;
-  t.set(prepared.earnRef, prepared.entry);
-  t.set(prepared.accountRef, {
-    userId: prepared.userId, pointsBalance: prepared.after,
-    lifetimeEarned: FieldValue.increment(prepared.totalPoints),
-    lastEarnAt: now, updatedAt: now,
-  }, { merge: true });
-  t.set(db.doc(`users/${prepared.userId}`), { points: prepared.after, updatedAt: now }, { merge: true });
-  return prepared.totalPoints;
+  params: { orderId: string; now: Timestamp },
+): Promise<PreparedPointWrites | null> {
+  const { orderId, now } = params;
+  const redeemRef = db.doc(`${POINTS_LEDGER}/redeem_${orderId}`);
+  const redeemSnap = await t.get(redeemRef);
+  if (!redeemSnap.exists) return null;
+
+  const refundRef = db.doc(`${POINTS_LEDGER}/refund_${orderId}`);
+  if ((await t.get(refundRef)).exists) return null;
+
+  const redeem = redeemSnap.data()!;
+  const userId = String(redeem.userId || "");
+  const points = Math.abs(Number(redeem.points) || 0);
+  if (!userId || points <= 0) return null;
+
+  const accountRef = db.doc(`${REWARD_ACCOUNTS}/${userId}`);
+  const accountSnap = await t.get(accountRef);
+  const before = Math.max(0, Number(accountSnap.data()?.pointsBalance || 0));
+  const after = before + points;
+
+  return {
+    userId,
+    totalPoints: points,
+    writes: [
+      {
+        ref: refundRef,
+        data: {
+          id: refundRef.id, userId, orderId, type: "REFUND", points,
+          balanceBefore: before, balanceAfter: after,
+          reason: "إرجاع نقاط طلب أُلغي أو رُفض",
+          source: "order_cancelled", relatedEntryId: redeemRef.id,
+          idempotencyKey: refundRef.id, createdAt: now,
+        },
+      },
+      {
+        ref: accountRef,
+        data: {
+          userId, pointsBalance: after,
+          lifetimeRedeemed: FieldValue.increment(-points),
+          updatedAt: now,
+        },
+      },
+      {
+        ref: db.doc(`users/${userId}`),
+        data: { points: after, updatedAt: now },
+      },
+    ],
+  };
 }
 
-/** رصيد الاستبدال المتاح — يمنع استبدال نقاط حصل عليها المستخدم في نفس الطلب. */
+/** أرصدة الاستبدال ناقصة ⬇️: دوال قديمة محفوظة للتوافق */
 export async function redeemPointsTx(
   t: FirebaseFirestore.Transaction,
   params: { userId: string; orderId: string; requested: number; foodValue: number; now: Timestamp },
@@ -368,15 +388,36 @@ export const getRewardsOverview = onCall(callOpts, async (request) => {
   const campaignActive = (!cfg.rewards.campaignStart || nowMs >= cfg.rewards.campaignStart)
     && (!cfg.rewards.campaignEnd || nowMs <= cfg.rewards.campaignEnd);
 
-  const [accountSnap, ledgerSnap, deliveredSnap] = await Promise.all([
+  const rewards = cfg.rewards;
+  const streakTarget = clampInt(rewards.streakCount, 0, 100);
+
+  const [accountSnap, ledgerSnap, deliveredSnap, markerSnap] = await Promise.all([
     db.doc(`${REWARD_ACCOUNTS}/${uid}`).get(),
     db.collection(POINTS_LEDGER).where("userId", "==", uid).orderBy("createdAt", "desc").limit(25).get(),
     db.collection("orders").where("userId", "==", uid).where("status", "==", "Delivered").count().get(),
+    db.doc(`${POINTS_LEDGER}/first_${uid}`).get(),
   ]);
 
   const delivered = deliveredSnap.data().count;
-  const streakTarget = clampInt(cfg.rewards.streakCount, 0, 100);
-  const rewards = cfg.rewards;
+  const firstOrderGranted = markerSnap.exists;
+
+  // ✅ السلسلة الحقيقية: أوقات تسليم متتالية داخل نافذة زمنية قابلة للضبط
+  let currentStreak = 0;
+  if (streakTarget >= 2 && delivered > 0) {
+    const recent = await db.collection("orders")
+      .where("userId", "==", uid)
+      .where("status", "==", "Delivered")
+      .orderBy("deliveredAt", "desc")
+      .limit(Math.min(streakTarget, 30))
+      .get();
+    const times = recent.docs
+      .map((d) => {
+        const v = d.data()?.deliveredAt;
+        return typeof v?.toMillis === "function" ? v.toMillis() : Number(v) || 0;
+      })
+      .filter((ms) => ms > 0);
+    currentStreak = streakLength(times, nowMs, rewards.streakWindowDays);
+  }
 
   return {
     enabled: rewards.enabled && campaignActive,
@@ -395,9 +436,13 @@ export const getRewardsOverview = onCall(callOpts, async (request) => {
     progress: {
       deliveredOrders: delivered,
       streakCount: streakTarget,
-      remainingToStreak: streakTarget > 0 ? streakTarget - (delivered % streakTarget || 0) : 0,
+      streakWindowDays: rewards.streakWindowDays,
+      currentStreak,
+      remainingToStreak: streakTarget > 0 ? Math.max(0, streakTarget - currentStreak) : 0,
       streakBonus: rewards.streakBonus,
-      firstOrderBonus: delivered === 0 ? rewards.firstOrderBonus : 0,
+      streakEligible: streakTarget >= 2 && currentStreak >= streakTarget,
+      firstOrderBonus: firstOrderGranted ? 0 : rewards.firstOrderBonus,
+      firstOrderAvailable: !firstOrderGranted && delivered === 0,
     },
     campaigns: (rewards.campaigns || []).filter((c) =>
       c.enabled && (!c.startAt || nowMs >= c.startAt) && (!c.endAt || nowMs <= c.endAt)),
@@ -451,6 +496,50 @@ export const adjustUserPoints = onCall(callOpts, async (request) => {
 });
 
 /** 4) تحديث إعدادات الميزات (إدارة كاملة فقط) مع تحقق و سجل تدقيق. */
+/**
+ * ✅ تحقق مركزي من القيم الحرجة — يمنع حفظ إعدادات تكسر الحسابات أو المحادثة.
+ */
+function validateFeatures(cfg: typeof DEFAULT_FEATURES): void {
+  const fail = (msg: string) => { throw new HttpsError("invalid-argument", msg); };
+  if (!(cfg.rewards.pointValue > 0) || cfg.rewards.pointValue > 1) {
+    fail("قيمة النقطة يجب أن تكون أكبر من 0 وحتى 1 شيكل");
+  }
+  if (cfg.rewards.pointsPerCurrency < 0 || cfg.rewards.pointsPerCurrency > 100) {
+    fail("نقاط لكل شيكل غير صالحة (0-100)");
+  }
+  if (cfg.rewards.maxRedeemPercentOfOrder < 0 || cfg.rewards.maxRedeemPercentOfOrder > 100) {
+    fail("سقف استخدام النقاط يجب أن يكون 0-100%");
+  }
+  if (cfg.rewards.minRedeemPoints < 0 || cfg.rewards.minRedeemPoints > 100_000) {
+    fail("الحد الأدنى للاستبدال غير صالح");
+  }
+  if (cfg.rewards.pointsExpiryDays < 0 || cfg.rewards.pointsExpiryDays > 3650) {
+    fail("مدة صلاحية النقاط يجب أن تكون 0-3650 يوماً");
+  }
+  if (cfg.rewards.streakCount !== 0 && cfg.rewards.streakCount < 2) {
+    fail("عدد طلبات السلسلة يجب أن يكون صفراً (معطّل) أو 2 على الأقل");
+  }
+  if (cfg.rewards.streakWindowDays < 1 || cfg.rewards.streakWindowDays > 365) {
+    fail("نافذة السلسلة الزمنية يجب أن تكون 1-365 يوماً");
+  }
+  if (cfg.rewards.streakBonus < 0 || cfg.rewards.firstOrderBonus < 0) {
+    fail("مكافآت النقاط لا تكون سالبة");
+  }
+  if (cfg.pickup.fee < 0 || cfg.pickup.fee > 100) fail("رسم الاستلام غير صالح (0-100)");
+  if (cfg.tips.minAmount < 0 || cfg.tips.maxAmount > 1000 || cfg.tips.minAmount > cfg.tips.maxAmount) {
+    fail("حدود الإكرامية غير صالحة");
+  }
+  if (cfg.chat.messagesPerMinute < 1 || cfg.chat.messagesPerMinute > 60) {
+    fail("عدد الرسائل في الدقيقة يجب أن يكون 1-60");
+  }
+  if (cfg.chat.maxMessageLength < 50 || cfg.chat.maxMessageLength > 2000) {
+    fail("طول الرسالة يجب أن يكون 50-2000 حرف");
+  }
+  if (cfg.chat.maxPerOrder < 1 || cfg.chat.maxPerOrder > 500) {
+    fail("سقف رسائل الطلب يجب أن يكون 1-500");
+  }
+}
+
 export const updateFeatureSettings = onCall(callOpts, async (request) => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -458,28 +547,28 @@ export const updateFeatureSettings = onCall(callOpts, async (request) => {
   rateLimit(uid, "updateFeatures", 30, 60_000);
 
   const patch = (request.data || {}) as DeepPartial<typeof DEFAULT_FEATURES>;
-  const current = await loadFeatures();
-  const next = mergeSettings(current, patch);
 
-  // ✅ تحقق من صحة القيم الحرجة
-  if (next.rewards.pointValue <= 0 || next.rewards.pointValue > 1) {
-    throw new HttpsError("invalid-argument", "قيمة النقطة يجب أن تكون بين 0.01 و 1 شيكل");
-  }
-  if (next.rewards.pointsPerCurrency < 0 || next.rewards.pointsPerCurrency > 100) {
-    throw new HttpsError("invalid-argument", "نقاط لكل شيكل غير صالحة");
-  }
-  if (next.rewards.maxRedeemPercentOfOrder < 0 || next.rewards.maxRedeemPercentOfOrder > 100) {
-    throw new HttpsError("invalid-argument", "سقف استخدام النقاط يجب أن يكون 0-100%");
-  }
-  if (next.pickup.fee < 0 || next.pickup.fee > 100) throw new HttpsError("invalid-argument", "رسم الاستلام غير صالح");
-  if (next.tips.minAmount < 0 || next.tips.maxAmount > 1000 || next.tips.minAmount > next.tips.maxAmount) {
-    throw new HttpsError("invalid-argument", "حدود الإكرامية غير صالحة");
-  }
-
-  const now = Timestamp.now();
-  await db.doc(FEATURES_DOC).set({ ...next, updatedAt: now, updatedBy: uid }, { merge: false });
+  // ✅ دمج فقط: لا يُعاد كتابة أي إعداد لم يُرسله المدير (كان يكتب المستند
+  //    كاملاً من نسخة قديمة فيمسح تعديلات مدير آخر).
+  const next = await db.runTransaction(async (t) => {
+    const snap = await t.get(db.doc(FEATURES_DOC));
+    const base = snap.exists ? mergeSettings(DEFAULT_FEATURES, snap.data()) : DEFAULT_FEATURES;
+    const merged = mergeSettings(base, patch);
+    validateFeatures(merged);
+    t.set(
+      db.doc(FEATURES_DOC),
+      { ...merged, updatedAt: Timestamp.now(), updatedBy: uid },
+      { merge: true },
+    );
+    return merged;
+  });
   await writeAudit(uid, "features.update", FEATURES_DOC, { keys: Object.keys(patch || {}) });
-  return { ok: true, features: next };
+  return {
+    ok: true,
+    features: next,
+    // مفاتيح لم تعد موجودة (مثل referralBonus) تُتجاهل بوضوح بدلاً من حفظها بلا أثر
+    ignoredKeys: Object.keys(patch || {}).filter((key) => !(key in DEFAULT_FEATURES)),
+  };
 });
 
 /** 5) قراءة الإعدادات العامة (بلا مصادقة) — تُستخدم لإخفاء الميزات المعطّلة. */
@@ -490,7 +579,12 @@ export const getPublicFeatures = onCall(
     const nowMs = Date.now();
     return {
       rewards: {
-        enabled: cfg.rewards.enabled,
+        // ✅ التفعيل الفعلي = مفتاح الإدارة + نافذة الحملة الزمنية
+        enabled: cfg.rewards.enabled
+          && (!cfg.rewards.campaignStart || nowMs >= cfg.rewards.campaignStart)
+          && (!cfg.rewards.campaignEnd || nowMs <= cfg.rewards.campaignEnd),
+        campaignActive: (!cfg.rewards.campaignStart || nowMs >= cfg.rewards.campaignStart)
+          && (!cfg.rewards.campaignEnd || nowMs <= cfg.rewards.campaignEnd),
         programName: cfg.rewards.programName,
         programDescription: cfg.rewards.programDescription,
         pointValue: cfg.rewards.pointValue,
@@ -501,8 +595,11 @@ export const getPublicFeatures = onCall(
         minOrderForPoints: cfg.rewards.minOrderForPoints,
         allowPickupEarn: cfg.rewards.allowPickupEarn,
         allowCouponEarn: cfg.rewards.allowCouponEarn,
-        campaignActive: (!cfg.rewards.campaignStart || nowMs >= cfg.rewards.campaignStart)
-          && (!cfg.rewards.campaignEnd || nowMs <= cfg.rewards.campaignEnd),
+        allowStackWithPromos: cfg.rewards.allowStackWithPromos,
+        streakCount: cfg.rewards.streakCount,
+        streakWindowDays: cfg.rewards.streakWindowDays,
+        streakBonus: cfg.rewards.streakBonus,
+        firstOrderBonus: cfg.rewards.firstOrderBonus,
       },
       pickup: {
         enabled: cfg.pickup.enabled && (!cfg.pickup.pausedUntil || nowMs > cfg.pickup.pausedUntil),
@@ -536,7 +633,11 @@ export const getPublicFeatures = onCall(
         maxAmount: cfg.tips.maxAmount,
         timing: cfg.tips.timing,
       },
-      chat: { enabled: cfg.chat.enabled },
+      chat: {
+        enabled: cfg.chat.enabled,
+        maxMessageLength: cfg.chat.maxMessageLength,
+        messagesPerMinute: cfg.chat.messagesPerMinute,
+      },
     };
   },
 );
@@ -609,6 +710,35 @@ export const expireRewardPoints = onSchedule(
 // ---------------------------------------------------------------------------
 // 8) الاستلام من المطعم — تأكيد الاستلام
 // ---------------------------------------------------------------------------
+/**
+ * ✅ تحليل نسبة عمولة المطعم بترتيب أولويات صريح:
+ *    1) النسبة المثبتة على الطلب نفسه (إن وُجدت)
+ *    2) إعدادات المطعم `restaurantSettings/{id}.commissionPercent`
+ *    3) الحقل القديم على مستند المطعم
+ *    4) النسبة العامة في `platformSettings/finance`
+ *    5) صفر (بلا عمولة) — لا نخترع نسبة.
+ */
+function resolveCommissionPercent(input: {
+  orderPercent?: unknown;
+  settings: Record<string, any>;
+  restaurant: Record<string, any>;
+  finance: Record<string, any>;
+}): number {
+  const candidates: unknown[] = [
+    input.orderPercent,
+    input.settings?.commissionPercent,
+    input.restaurant?.commissionPercent,
+    input.finance?.defaultCommissionPercent,
+    input.finance?.commissionPercent,
+  ];
+  for (const candidate of candidates) {
+    if (candidate === null || candidate === undefined || candidate === "") continue;
+    const value = Number(candidate);
+    if (!Number.isFinite(value)) continue;
+    return Math.min(100, Math.max(0, round2(value)));
+  }
+  return 0;
+}
 export const confirmPickupOrder = onCall(callOpts, async (request) => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "يجب تسجيل الدخول");
@@ -638,7 +768,20 @@ export const confirmPickupOrder = onCall(callOpts, async (request) => {
     const now = Timestamp.now();
     const subtotal = round2(Number(order.subtotal) || 0);
     const discount = round2(Number(order.discount) || 0);
-    const commissionPercent = Math.min(100, Math.max(0, Number(order.commissionPercent ?? order.financials?.commissionPercent ?? 0)));
+
+    // ✅ نسبة العمولة: من إعدادات المطعم ثم المستند القديم ثم الإعداد العام
+    //    (كانت تُقرأ من الطلب فقط فتصبح 0% لطلبات الاستلام قبل التسليم)
+    const [restaurantSnap, settingsSnap, financeSnap] = await Promise.all([
+      t.get(db.doc(`restaurants/${order.restaurantId}`)),
+      t.get(db.doc(`restaurantSettings/${order.restaurantId}`)),
+      t.get(db.doc("platformSettings/finance")),
+    ]);
+    const commissionPercent = resolveCommissionPercent({
+      orderPercent: order.commissionPercent ?? order.financials?.commissionPercent,
+      settings: settingsSnap.data() || {},
+      restaurant: restaurantSnap.data() || {},
+      finance: financeSnap.data() || {},
+    });
     const commissionAmount = round2(Math.max(0, subtotal - discount) * (commissionPercent / 100));
     const restaurantPayable = round2(Math.max(0, subtotal - discount - commissionAmount));
     const total = round2(Math.max(0, subtotal - discount) + Math.max(0, Number(order.pickupFee) || 0));
@@ -699,7 +842,7 @@ export const confirmPickupOrder = onCall(callOpts, async (request) => {
     t.set(db.doc(`orderBoard/${orderId}`), { available: false, updatedAt: now }, { merge: true });
 
     // ✅ النقاط تُمنح هنا فقط بعد اكتمال الطلب فعلياً (كتابة بعد كل القراءات)
-    const pointsAwarded = applyOrderPoints(t, preparedPoints, now);
+    const pointsAwarded = applyPreparedPointWrites(t, preparedPoints);
     return { pointsAwarded, total };
   });
 
@@ -707,6 +850,9 @@ export const confirmPickupOrder = onCall(callOpts, async (request) => {
     { pointsAwarded: outcome.pointsAwarded },
     { merge: true },
   ).catch(() => undefined);
+
+  // ✅ إغلاق حجز كود الخصم كـ«مستهلك» تماماً كما في مسار التوصيل
+  await finalizePromoRedemption(orderId, "consumed");
 
   return { ok: true, ...outcome };
 });
@@ -766,6 +912,8 @@ export const rateOrderDetailed = onCall(callOpts, async (request) => {
     if (existing.exists && existing.data()?.hidden !== true) {
       throw new HttpsError("already-exists", "تم تقييم هذا الطلب مسبقاً");
     }
+    // ✅ استبدال تقييم مخفي لا يزيد العدّاد (كان يضخّم متوسط المطعم/المندوب)
+    const replacingHidden = existing.exists && existing.data()?.hidden === true;
 
     const now = Timestamp.now();
     t.set(ratingRef, {
@@ -781,19 +929,25 @@ export const rateOrderDetailed = onCall(callOpts, async (request) => {
       const restSnap = await t.get(db.doc(`restaurants/${order.restaurantId}`));
       const prevCount = Math.max(0, Number(restSnap.data()?.ratingCount || 0));
       const prevAvg = Number(restSnap.data()?.rating || 0);
-      const nextCount = prevCount + 1;
-      const nextAvg = round2((prevAvg * prevCount + starCount) / nextCount);
-      t.set(db.doc(`restaurants/${order.restaurantId}`), {
-        rating: nextAvg, ratingCount: nextCount, updatedAt: now,
-      }, { merge: true });
+      if (replacingHidden) {
+        t.set(db.doc(`restaurants/${order.restaurantId}`), { updatedAt: now }, { merge: true });
+      } else {
+        const nextCount = prevCount + 1;
+        const nextAvg = round2((prevAvg * prevCount + starCount) / nextCount);
+        t.set(db.doc(`restaurants/${order.restaurantId}`), {
+          rating: nextAvg, ratingCount: nextCount, updatedAt: now,
+        }, { merge: true });
+      }
     } else {
       const driverRef = db.doc(`users/${order.courierId}`);
       const driverSnap = await t.get(driverRef);
       const prevCount = Math.max(0, Number(driverSnap.data()?.driverRatingCount || 0));
       const prevAvg = Number(driverSnap.data()?.driverRating || 0);
-      const nextCount = prevCount + 1;
-      const nextAvg = round2((prevAvg * prevCount + starCount) / nextCount);
-      t.set(driverRef, { driverRating: nextAvg, driverRatingCount: nextCount }, { merge: true });
+      if (!replacingHidden) {
+        const nextCount = prevCount + 1;
+        const nextAvg = round2((prevAvg * prevCount + starCount) / nextCount);
+        t.set(driverRef, { driverRating: nextAvg, driverRatingCount: nextCount }, { merge: true });
+      }
     }
 
     t.set(orderRef, targetType === "driver"
@@ -864,6 +1018,9 @@ export const confirmTip = onCall(callOpts, async (request) => {
   const { orderId, received } = (request.data || {}) as { orderId?: string; received?: number };
   if (!orderId) throw new HttpsError("invalid-argument", "معرّف الطلب مطلوب");
 
+  const cfg = await loadFeatures();
+  if (!cfg.tips.enabled) throw new HttpsError("failed-precondition", "الإكراميات غير مفعّلة");
+
   const orderSnap = await db.doc(`orders/${orderId}`).get();
   if (!orderSnap.exists) throw new HttpsError("not-found", "الطلب غير موجود");
   const order = orderSnap.data()!;
@@ -872,24 +1029,40 @@ export const confirmTip = onCall(callOpts, async (request) => {
     throw new HttpsError("permission-denied", "فقط مندوب الطلب يمكنه تأكيد الإكرامية");
   }
   if (order.status !== "Delivered") throw new HttpsError("failed-precondition", "الطلب لم يُسلَّم بعد");
+  if (order.fulfillmentMode === "pickup") {
+    throw new HttpsError("failed-precondition", "طلبات الاستلام لا تتضمن مندوباً ولا إكرامية");
+  }
 
   const declared = round2(Number(order?.tip?.declared) || 0);
+  if (declared <= 0) throw new HttpsError("failed-precondition", "لا توجد إكرامية مُعلنة على هذا الطلب");
   const amount = received === undefined ? declared : round2(Number(received));
   if (!Number.isFinite(amount) || amount < 0 || amount > 500) {
     throw new HttpsError("invalid-argument", "مبلغ الإكرامية غير صالح");
   }
+  // ✅ لا يمكن تأكيد تحصيل أكثر من المُعلن (يمنع تضخيم مبلغ الإكرامية)
+  if (amount > declared) {
+    throw new HttpsError("invalid-argument", "المبلغ المُحصَّل لا يمكن أن يتجاوز الإكرامية المُعلنة");
+  }
 
+  // ✅ تأكيد آمن ضد التكرار: نحفظ تاريخ الإنشاء الأصلي ولا نعيد كتابته
+  const tipRef = db.doc(`tips/${orderId}`);
+  const tipSnap = await tipRef.get();
   const now = Timestamp.now();
-  await db.doc(`tips/${orderId}`).set({
+  const alreadyConfirmed = tipSnap.exists && tipSnap.data()?.status === "confirmed";
+  await tipRef.set({
     orderId, courierId: order.courierId || null, userId: order.userId || null,
     declaredAmount: declared,
     status: "confirmed" as const,
     confirmedAmount: amount,
     confirmedBy: uid,
-    confirmedAt: now,
+    confirmedAt: tipSnap.data()?.confirmedAt ?? now,
     updatedAt: now,
-    createdAt: now,
+    ...(tipSnap.exists ? {} : { createdAt: now }),
+    confirmCount: FieldValue.increment(1),
   }, { merge: true });
+  if (alreadyConfirmed) {
+    return { ok: true, declared, confirmed: amount, duplicate: true };
+  }
   await db.doc(`orders/${orderId}`).set({
     tip: { declared, confirmed: amount, status: "confirmed", confirmedAt: now },
   }, { merge: true });
@@ -904,8 +1077,12 @@ export const confirmTip = onCall(callOpts, async (request) => {
 //    • الكتابة من الخادم حصراً (قواعد Firestore تمنع الكتابة من المتصفح).
 //    • حدّ معدّل لكل مرسل + طول رسالة أقصى + منع الرسائل بعد إغلاق الطلب.
 //    • لا تُستخدم أي خدمة محادثة مدفوعة — Firestore فقط (انظر دراسة التكلفة).
-const CHAT_CLOSED_STATUSES = ["Cancelled", "Rejected"];
-const CHAT_MAX_LENGTH = 500;
+// ✅ المحادثة تُغلق عند أي حالة نهائية: التسليم أو الإلغاء أو الرفض
+const CHAT_CLOSED_STATUSES = ["Cancelled", "Rejected", "Delivered"];
+const CHAT_OPEN_STATUSES = [
+  "Scheduled", "Pending", "Accepted", "Preparing", "Ready",
+  "Assigned", "PickedUp", "OnTheWay", "OutForDelivery",
+];
 
 function chatRoleFor(input: {
   uid: string; order: Record<string, any>; role: string | null; isOwner: boolean; isStaff: boolean;
@@ -926,25 +1103,41 @@ export const sendOrderMessage = onCall(callOpts, async (request) => {
 
   const { orderId, text } = (request.data || {}) as { orderId?: string; text?: string };
   if (!orderId || typeof orderId !== "string") throw new HttpsError("invalid-argument", "معرّف الطلب مطلوب");
-  const clean = typeof text === "string" ? text.trim().slice(0, CHAT_MAX_LENGTH) : "";
+
+  // ✅ الحدود من إعدادات الإدارة (وليست ثوابت في الكود)
+  const maxLength = clampInt(cfg.chat.maxMessageLength, 50, 2000) || 500;
+  const perMinute = clampInt(cfg.chat.messagesPerMinute, 1, 60) || 12;
+  const perOrder = clampInt(cfg.chat.maxPerOrder, 1, 500) || 60;
+
+  const clean = typeof text === "string" ? text.trim().slice(0, maxLength) : "";
   if (clean.length === 0) throw new HttpsError("invalid-argument", "الرسالة فارغة");
-  rateLimit(uid, `chat:${orderId}`, 12, 60_000);
+
+  // ✅ حدّ موزّع في Firestore (يعمل بين كل النسخ) + حدّ ذاكرة كطبقة أولى.
+  //    التكلفة: قراءة + كتابة واحدة لكل رسالة على مستند عدّاد مؤقت.
+  rateLimit(uid, `chat:${orderId}`, perMinute, 60_000);
+  await assertDurableRateLimit(uid, "chatMessage", perMinute, 60_000);
+  await bumpResourceCounter(`chatOrder_${orderId}`, perOrder, 24 * 60 * 60_000);
 
   const orderSnap = await db.doc(`orders/${orderId}`).get();
   if (!orderSnap.exists) throw new HttpsError("not-found", "الطلب غير موجود");
   const order = orderSnap.data()!;
-  if (CHAT_CLOSED_STATUSES.includes(order.status)) {
+  if (CHAT_CLOSED_STATUSES.includes(order.status)
+      || !CHAT_OPEN_STATUSES.includes(order.status)) {
     throw new HttpsError("failed-precondition", "انتهت المحادثة مع إغلاق الطلب");
   }
 
-  const role = await loadRole(uid);
+  const userSnap = await db.doc(`users/${uid}`).get();
+  const role = (userSnap.data()?.role as string | null) ?? null;
   let isOwner = false;
   let isStaff = false;
   if (role === "vendor" || role === "staff") {
     const restSnap = await db.doc(`restaurants/${order.restaurantId}`).get();
     const restData = restSnap.data() || {};
+    // ✅ المطعم/الموظف يصل فقط لمحادثات مطعمه هو (مقارنة صريحة بالمعرّف)
     if (role === "vendor") isOwner = restData.ownerId === uid;
-    else isStaff = (await db.doc(`users/${uid}`).get()).data()?.restaurantId === order.restaurantId;
+    else if (role === "staff") {
+      isStaff = userSnap.data()?.restaurantId === order.restaurantId;
+    }
   }
   const senderRole = chatRoleFor({ uid, order, role, isOwner, isStaff });
   if (!senderRole) throw new HttpsError("permission-denied", "لا يمكنك مراسلة هذا الطلب");
@@ -996,18 +1189,25 @@ export const markOrderChatRead = onCall(callOpts, async (request) => {
   const { orderId } = (request.data || {}) as { orderId?: string };
   if (!orderId) throw new HttpsError("invalid-argument", "معرّف الطلب مطلوب");
 
+  const cfg = await loadFeatures();
+  if (!cfg.chat.enabled) throw new HttpsError("failed-precondition", "المحادثة غير متاحة حالياً");
+
   const orderSnap = await db.doc(`orders/${orderId}`).get();
   if (!orderSnap.exists) throw new HttpsError("not-found", "الطلب غير موجود");
   const order = orderSnap.data()!;
-  const role = await loadRole(uid);
-  const isParticipant = order.userId === uid || order.courierId === uid
-    || isFullAdminRole(role);
-  if (!isParticipant) {
+
+  // ✅ نفس فحص المشاركة المستخدم في الإرسال (عميل/مندوب/مطعم أو موظفه/إدارة)
+  const userSnap = await db.doc(`users/${uid}`).get();
+  const role = (userSnap.data()?.role as string | null) ?? null;
+  let isOwner = false;
+  let isStaff = false;
+  if (role === "vendor" || role === "staff") {
     const restSnap = await db.doc(`restaurants/${order.restaurantId}`).get();
-    if (restSnap.data()?.ownerId !== uid) {
-      throw new HttpsError("permission-denied", "لا يمكنك الوصول لهذه المحادثة");
-    }
+    if (role === "vendor") isOwner = restSnap.data()?.ownerId === uid;
+    else isStaff = userSnap.data()?.restaurantId === order.restaurantId;
   }
+  const senderRole = chatRoleFor({ uid, order, role, isOwner, isStaff });
+  if (!senderRole) throw new HttpsError("permission-denied", "لا يمكنك الوصول لهذه المحادثة");
   await db.doc(`orders/${orderId}`).set({
     chatReadBy: FieldValue.arrayUnion(uid),
   }, { merge: true });

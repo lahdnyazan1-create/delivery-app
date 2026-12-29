@@ -10,9 +10,13 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 import {
   loadFeatures as loadFeatureSettings,
   prepareOrderPoints,
-  applyOrderPoints,
+  applyPreparedPointWrites,
+  prepareRedeemRefund,
   redeemPointsTx,
 } from "./features";
+// ✅ حدود المعدّل + دورة حياة كود الخصم: مصدر واحد مشترك
+import { assertRateLimit, assertDurableRateLimit } from "./rateLimit";
+import { finalizePromoRedemption } from "./promo";
 
 // ✅ إعادة تصدير دوال الميزات حتى تُنشر مع نفس نقطة الدخول
 export {
@@ -362,65 +366,9 @@ export const processNotificationOutbox = onSchedule(
   },
 );
 
-// ✅ حدّ معدّل بسيط في الذاكرة لكل مستخدم/عملية — طبقة دفاع أولى ضد
-//    السبام وإغراق الدوال (لا تغني عن App Check، لكنها لا تحتاج إعداداً).
-const rateBuckets = new Map<string, { count: number; resetAt: number }>();
-function assertRateLimit(uid: string, action: string, max: number, windowMs: number) {
-  const key = `${action}:${uid}`;
-  const now = Date.now();
-  const bucket = rateBuckets.get(key);
-  if (!bucket || bucket.resetAt <= now) {
-    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
-    return;
-  }
-  bucket.count += 1;
-  if (bucket.count > max) {
-    throw new HttpsError("resource-exhausted", "محاولات كثيرة — انتظر قليلاً ثم أعد المحاولة");
-  }
-  if (rateBuckets.size > 5000) {
-    for (const [k, v] of rateBuckets) if (v.resetAt <= now) rateBuckets.delete(k);
-  }
-}
-
-/**
- * ✅ حدّ معدّل دائم في Firestore للعمليات الحساسة (تسويات، صرف مستحقات،
- *    تقارير، حذف حساب، ترحيل عمولات). الحدّ في الذاكرة وحده يُلتف عليه
- *    بإعادة تشغيل الـinstance أو توزيع الطلبات على نسخ متعددة.
- *    التكلفة: قراءة + كتابة واحدة لكل استدعاء، والعمليات المحمية قليلة.
- *    الحقول: action/uid/windowStart/count + expireAt (TTL مقترح).
- */
-async function assertDurableRateLimit(
-  uid: string,
-  action: string,
-  max: number,
-  windowMs: number,
-) {
-  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
-  const ref = db.doc(`rateLimits/${action}_${uid}_${windowStart}`);
-  const count = await db.runTransaction(async (t) => {
-    const snap = await t.get(ref);
-    const current = Number(snap.data()?.count) || 0;
-    if (current >= max) return current + 1;
-    t.set(
-      ref,
-      {
-        action,
-        uid,
-        windowStart,
-        count: current + 1,
-        expireAt: Timestamp.fromMillis(windowStart + windowMs * 2),
-      },
-      { merge: true },
-    );
-    return current + 1;
-  });
-  if (count > max) {
-    throw new HttpsError(
-      "resource-exhausted",
-      "محاولات كثيرة على عملية حساسة — انتظر قليلاً ثم أعد المحاولة",
-    );
-  }
-}
+// ✅ حدود المعدّل من وحدة واحدة مشتركة (في الذاكرة + موزّعة) — كانت مكرّرة
+//    بين index.ts و features.ts فيمكن أن تتباعد القيم والأخطاء.
+//    (assertRateLimit / assertDurableRateLimit تأتي من ./rateLimit)
 
 /**
  * توليد كود دعوة فريد للشوفير
@@ -1757,7 +1705,7 @@ export const updateOrderStatus = onCall(
 
         // ✅ منح نقاط الولاء بعد التسليم الفعلي فقط (idempotent بمستند earn_{orderId}).
         //    الكتابة فقط هنا — كل قراءات النقاط تمّت قبل أول كتابة.
-        const pointsAwarded = applyOrderPoints(t, preparedPoints, now);
+        const pointsAwarded = applyPreparedPointWrites(t, preparedPoints);
 
         return {
           ok: true,
@@ -1866,8 +1814,21 @@ export const updateOrderStatus = onCall(
         };
       }
 
+      // ✅ إلغاء/رفض بعد خصم نقاط: إرجاع النقاط المستبدلة (قراءة أولاً)
+      let preparedRefund: Awaited<ReturnType<typeof prepareRedeemRefund>> = null;
+      if (newStatus === "Cancelled" || newStatus === "Rejected") {
+        preparedRefund = await prepareRedeemRefund(t, { orderId, now }).catch((e) => {
+          console.error("[points] تعذّر تحضير إرجاع النقاط:", e);
+          return null;
+        });
+      }
+
+      // ✅ إرجاع النقاط يُسجَّل على الطلب **قبل** كتابة التحديث (لا تعديل بعد الكتابة)
+      if (preparedRefund) baseUpdate.pointsRefunded = preparedRefund.totalPoints;
+
       // ✅ إلغاء (أو أي انتقال متبقٍ): تحديث الطلب وحذف البطاقة العامة.
       t.update(orderRef, baseUpdate);
+      if (preparedRefund) applyPreparedPointWrites(t, preparedRefund);
       t.delete(boardRef);
       return {
         ok: true,
@@ -3309,6 +3270,13 @@ export const rateOrder = onCall<RateOrderInput>(
     }
     const cleanComment =
       typeof comment === "string" ? comment.trim().slice(0, 300) : "";
+
+    // ✅ المسار القديم لتقييم المطعم كان يتجاوز إعدادات الميزات — الآن يخضع لها
+    //    أيضاً (تعطيل التقييم من الإدارة يمنع الاستخدام من الخادم).
+    const ratingCfg = await loadFeatureSettings();
+    if (!ratingCfg.ratings.restaurantEnabled) {
+      throw new HttpsError("failed-precondition", "تقييم المطاعم معطّل حالياً");
+    }
 
     const orderRef = db.doc(`orders/${orderId}`);
     const ratingRef = db.doc(`ratings/${orderId}`);
@@ -5322,105 +5290,8 @@ async function resolveCommissionPercent(
   return { percent: 0, source: "none" };
 }
 
-// ============================================================================
-// ✅ دورة حياة استهلاك كود الخصم: محجوز (reserved) → مُستهلك (consumed)
-//    أو مُحرَّر (released) عند الإلغاء/الرفض قبل التسليم.
-//    مستند promoRedemptions/{orderId} هو سجل التدقيق ومفتاح منع التكرار،
-//    والعدّادات في promoCodes تبقى متسقة معه داخل معاملة واحدة.
-//    - usageCount/totalDiscount: الصافي النشط (محجوز + مستهلك)
-//    - reservedCount: حُجز ولم يُحسم بعد
-//    - consumedCount: طلبات مسلَّمة فعلاً (أساس تقارير الاستخدام والتكلفة)
-// ============================================================================
-
-function promoCounterPatch(
-  data: Record<string, any>,
-  change: { delta: number; discount: number; reserved: number; consumed: number },
-) {
-  const usage = Math.max(0, (Number(data.usageCount) || 0) + change.delta);
-  const totalDiscount = Math.max(
-    0,
-    round2((Number(data.totalDiscount) || 0) + change.discount),
-  );
-  const reserved = Math.max(0, (Number(data.reservedCount) || 0) + change.reserved);
-  const consumed = Math.max(0, (Number(data.consumedCount) || 0) + change.consumed);
-  return { usageCount: usage, totalDiscount, reservedCount: reserved, consumedCount: consumed };
-}
-
-/**
- * ✅ إغلاق حجز كود الخصم بعد انتقال الحالة النهائي.
- *    idempotent: لا يعمل إلا إذا كان الحجز `reserved`، فلا يُعكس مرتين.
- */
-async function finalizePromoRedemption(
-  orderId: string,
-  outcome: "released" | "consumed",
-) {
-  try {
-    await db.runTransaction(async (t) => {
-      const redemptionRef = db.doc(`promoRedemptions/${orderId}`);
-      const redemptionSnap = await t.get(redemptionRef);
-      if (!redemptionSnap.exists) return;
-      const redemption = redemptionSnap.data()!;
-      if (redemption.status !== "reserved") return;
-
-      const code = String(redemption.code || "");
-      const promoRef = db.doc(`promoCodes/${code}`);
-      const promoSnap = await t.get(promoRef);
-      const now = Timestamp.now();
-      const discount = round2(Number(redemption.discount) || 0);
-
-      if (promoSnap.exists) {
-        if (outcome === "released") {
-          const current = promoSnap.data() || {};
-          const usedBy: string[] = Array.isArray(current.usedBy) ? current.usedBy : [];
-          t.set(
-            promoRef,
-            {
-              ...promoCounterPatch(current, {
-                delta: -1,
-                discount: -discount,
-                reserved: -1,
-                consumed: 0,
-              }),
-              usedBy: usedBy.filter((u) => u !== redemption.uid),
-              lastReleasedAt: now,
-            },
-            { merge: true },
-          );
-        } else {
-          const current = promoSnap.data() || {};
-          t.set(
-            promoRef,
-            {
-              ...promoCounterPatch(current, {
-                delta: 0,
-                discount: 0,
-                reserved: -1,
-                consumed: 1,
-              }),
-              lastConsumedAt: now,
-            },
-            { merge: true },
-          );
-        }
-      }
-
-      t.set(
-        redemptionRef,
-        {
-          status: outcome,
-          finalizedAt: now,
-          // أثر مالي بلا PII إضافي
-          code,
-          discount,
-        },
-        { merge: true },
-      );
-    });
-  } catch (e) {
-    // لا نُفشل انتقال الحالة بسبب عدّاد — لكن نترك أثراً واضحاً للمراجعة
-    console.warn(`[promo] فشل إغلاق حجز ${orderId} (${outcome}):`, e);
-  }
-}
+// ✅ دورة حياة استهلاك كود الخصم (promoCounterPatch/finalizePromoRedemption)
+//    نُقلت إلى ./promo — كانت مكرّرة هنا وفي features.ts فتتباعد النسختان.
 
 const COMMISSION_MODES = [
   "status", "preview", "move", "resolve", "cleanup", "verify", "restore", "reset",
