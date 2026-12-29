@@ -33,6 +33,10 @@ import { FinanceTab } from "@/components/admin/FinanceTab";
 import { ReportsTab } from "@/components/admin/ReportsTab";
 import { SupportTab } from "@/components/admin/SupportTab";
 import { SettingsTab } from "@/components/admin/SettingsTab";
+import { FeaturesTab } from "@/components/admin/FeaturesTab";
+import { RewardsTab } from "@/components/admin/RewardsTab";
+import { ReviewsTab } from "@/components/admin/ReviewsTab";
+import { PickupTipsTab } from "@/components/admin/PickupTipsTab";
 import {
   ADMIN_PANEL_ROLES,
   ROLE_LABELS_AR,
@@ -55,7 +59,11 @@ type AdminTab =
   | "finance"
   | "reports"
   | "support"
-  | "settings";
+  | "settings"
+  | "features"
+  | "rewards"
+  | "reviews"
+  | "pickupTips";
 
 function AdminDashboardContent() {
   const { restaurants, orders, user } = useAppStore();
@@ -77,6 +85,10 @@ function AdminDashboardContent() {
     { key: "support", label: "الدعم", show: canSupport },
     { key: "reports", label: "التقارير", show: canFinance },
     { key: "analytics", label: "الإحصائيات", show: canOps },
+    { key: "features", label: "خصائص المنصة", show: canOps },
+    { key: "rewards", label: "المكافآت", show: canFinance },
+    { key: "pickupTips", label: "الاستلام والإكراميات", show: canOps },
+    { key: "reviews", label: "مراجعة التقييمات", show: canOps },
     { key: "settings", label: "الإعدادات", show: canOps },
   ];
   const firstAllowed = tabs.find((t) => t.show)?.key || "orders";
@@ -130,6 +142,10 @@ function AdminDashboardContent() {
       {effectiveTab === "reports" && <ReportsTab />}
       {effectiveTab === "support" && <SupportTab />}
       {effectiveTab === "settings" && <SettingsTab />}
+      {effectiveTab === "features" && <FeaturesTab />}
+      {effectiveTab === "rewards" && <RewardsTab />}
+      {effectiveTab === "reviews" && <ReviewsTab />}
+      {effectiveTab === "pickupTips" && <PickupTipsTab />}
     </div>
   );
 }

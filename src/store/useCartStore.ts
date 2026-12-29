@@ -10,6 +10,9 @@ export interface CheckoutContext {
   paymentMethod?: string | null;
   customerLat?: number | null;
   customerLng?: number | null;
+  fulfillmentMode?: "delivery" | "pickup" | null;
+  pointsToRedeem?: number | null;
+  tipAmount?: number | null;
 }
 
 interface CartState {
@@ -23,6 +26,16 @@ interface CartState {
   selectedZoneId: string | null;
   deliveryAddressDetails: string;
   orderNotes: string;
+  /** ✅ وضع التسليم: توصيل (افتراضي) أو استلام من المطعم */
+  fulfillmentMode: "delivery" | "pickup";
+  /** ✅ رسم الاستلام المقروء من إعدادات الميزات (لعرض الإجمالي فقط) */
+  pickupFee: number;
+  /** ✅ الحد الأدنى لطلبات الاستلام */
+  pickupMinOrder: number;
+  /** ✅ نقاط يرغب العميل باستبدالها — الخادم يعيد حساب القيمة */
+  pointsToRedeem: number;
+  /** ✅ إكرامية نقدية للمندوب */
+  tipAmount: number;
   /** ✅ مفتاح ثابت لنفس نيّة الطلب — يمنع إنشاء طلبين */
   checkoutKey: string | null;
   /** ✅ بصمة محتوى الطلب المرتبطة بالمفتاح: تغيّر السلة/العنوان = نيّة جديدة */
@@ -41,7 +54,17 @@ interface CartState {
   setSelectedZoneId: (zoneId: string | null) => void;
   setDeliveryAddressDetails: (details: string) => void;
   setOrderNotes: (notes: string) => void;
-  getCartTotal: () => { subtotal: number; discount: number; deliveryFee: number; total: number };
+  setFulfillmentMode: (mode: "delivery" | "pickup") => void;
+  setPickupConfig: (config: { fee: number; minOrder: number }) => void;
+  setPointsToRedeem: (points: number) => void;
+  setTipAmount: (amount: number) => void;
+  getCartTotal: () => {
+    subtotal: number;
+    discount: number;
+    deliveryFee: number;
+    pickupFee: number;
+    total: number;
+  };
 }
 
 /**
@@ -56,6 +79,9 @@ function cartFingerprint(
     selectedZoneId: string | null;
     deliveryAddressDetails: string;
     orderNotes: string;
+    fulfillmentMode?: "delivery" | "pickup";
+    pointsToRedeem?: number;
+    tipAmount?: number;
   },
   context: CheckoutContext = {},
 ): string {
@@ -88,6 +114,9 @@ function cartFingerprint(
     z: state.selectedZoneId,
     a: state.deliveryAddressDetails.trim(),
     n: state.orderNotes.trim(),
+    fm: state.fulfillmentMode || "delivery",
+    pt: Math.max(0, Math.floor(Number(state.pointsToRedeem) || 0)),
+    tp: Math.max(0, Math.round((Number(state.tipAmount) || 0) * 100) / 100),
     pm: (context.paymentMethod || "CASH").toString(),
     sf: context.scheduledFor ? Math.floor(Number(context.scheduledFor)) : null,
     lat: round6(context.customerLat),
@@ -107,6 +136,11 @@ export const useCartStore = create<CartState>()(
       selectedZoneId: null,
       deliveryAddressDetails: "",
       orderNotes: "",
+      fulfillmentMode: "delivery",
+      pickupFee: 0,
+      pickupMinOrder: 0,
+      pointsToRedeem: 0,
+      tipAmount: 0,
       checkoutKey: null,
       checkoutKeyFingerprint: null,
 
@@ -225,18 +259,38 @@ export const useCartStore = create<CartState>()(
       setOrderNotes: (notes) => set({ orderNotes: notes }),
 
       getCartTotal: () => {
-        const { cart, appliedPromoPercent, appliedPromoRule, selectedZoneId } = get();
+        const {
+          cart, appliedPromoPercent, appliedPromoRule, selectedZoneId,
+          fulfillmentMode, pickupFee,
+        } = get();
         const { dishes, zones } = useDataStore.getState();
         const zone = zones.find((z) => z.id === selectedZoneId);
-        const deliveryFee = zone ? zone.deliveryFee : 0;
-        return calcTotals(
+        // ✅ طلب الاستلام بلا رسم توصيل — الرسم المركزي فقط (غالباً 0)
+        const isPickup = fulfillmentMode === "pickup";
+        const deliveryFee = isPickup ? 0 : zone ? zone.deliveryFee : 0;
+        const totals = calcTotals(
           cart,
           dishes,
           appliedPromoPercent,
           deliveryFee,
           appliedPromoRule,
         );
+        const fee = isPickup ? Math.max(0, Number(pickupFee) || 0) : 0;
+        return {
+          ...totals,
+          deliveryFee,
+          pickupFee: fee,
+          total: Math.round((totals.subtotal - totals.discount + deliveryFee + fee) * 100) / 100,
+        };
       },
+
+      setFulfillmentMode: (mode) => set({ fulfillmentMode: mode === "pickup" ? "pickup" : "delivery" }),
+      setPickupConfig: (config) => set({
+        pickupFee: Math.max(0, Number(config.fee) || 0),
+        pickupMinOrder: Math.max(0, Number(config.minOrder) || 0),
+      }),
+      setPointsToRedeem: (points) => set({ pointsToRedeem: Math.max(0, Math.floor(Number(points) || 0)) }),
+      setTipAmount: (amount) => set({ tipAmount: Math.max(0, Math.round((Number(amount) || 0) * 100) / 100) }),
     }),
     {
       name: "daghri-cart",
@@ -253,6 +307,9 @@ export const useCartStore = create<CartState>()(
         selectedZoneId: state.selectedZoneId,
         deliveryAddressDetails: state.deliveryAddressDetails,
         orderNotes: state.orderNotes,
+        fulfillmentMode: state.fulfillmentMode,
+        pointsToRedeem: state.pointsToRedeem,
+        tipAmount: state.tipAmount,
         checkoutKey: state.checkoutKey,
         checkoutKeyFingerprint: state.checkoutKeyFingerprint,
       }),

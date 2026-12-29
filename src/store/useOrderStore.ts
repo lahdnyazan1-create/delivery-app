@@ -47,6 +47,12 @@ interface OrderState {
     customerLng?: number | null;
     idempotencyKey?: string;
     scheduledFor?: number | null;
+    /** ✅ استلام من المطعم */
+    fulfillmentMode?: "delivery" | "pickup";
+    /** ✅ نقاط ولاء للاستبدال */
+    pointsToRedeem?: number;
+    /** ✅ إكرامية نقدية */
+    tipAmount?: number;
   }) => Promise<{ ok: boolean; orderId?: string; message?: string }>;
   updateOrderStatus: (
     orderId: string,
@@ -133,6 +139,9 @@ export const useOrderStore = create<OrderState>((set, get) => ({
     customerLng,
     idempotencyKey,
     scheduledFor,
+    fulfillmentMode,
+    pointsToRedeem,
+    tipAmount,
   }) => {
     if (!restaurantId) return { ok: false, message: "لم يتم تحديد مطعم" };
 
@@ -148,6 +157,9 @@ export const useOrderStore = create<OrderState>((set, get) => ({
       customerLng,
       idempotencyKey,
       scheduledFor,
+      fulfillmentMode,
+      pointsToRedeem,
+      tipAmount,
     });
 
     if (!result.ok) return { ok: false, message: result.message };

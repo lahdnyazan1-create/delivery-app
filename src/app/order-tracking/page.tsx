@@ -13,14 +13,17 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones, PencilLine, FileText } from "lucide-react";
+import { ArrowLeft, Check, Phone, XCircle, Star, MessageCircle, Headphones, PencilLine, FileText, Store, HandCoins, Loader2 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { OrderStageTracker } from "@/components/tracking/OrderStageTracker";
-import { RatingDialog } from "@/components/restaurant/RatingDialog";
+import { DetailedRatingDialog } from "@/components/reviews/DetailedRatingDialog";
+import { OrderChat } from "@/components/chat/OrderChat";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { formatPrice } from "@/constants/currency";
 import { editOrder as editOrderApi } from "@/lib/orders";
+import { useFeatures } from "@/lib/features";
+import { confirmPickupOrder } from "@/lib/rewards";
 import type { OrderStatus } from "@/types/database";
 import {
   SUPPORT_WHATSAPP,
@@ -38,6 +41,9 @@ const STEPS: OrderStatus[] = [
   "OnTheWay",
   "Delivered",
 ];
+
+// ✅ دورة حياة طلب الاستلام من المطعم (بلا مندوب ولا توصيل)
+const PICKUP_STEPS: OrderStatus[] = ["Pending", "Accepted", "Preparing", "Ready", "Delivered"];
 
 const STEP_LABELS: Record<OrderStatus, string> = {
   Scheduled: "طلب مجدول",
@@ -68,6 +74,11 @@ export default function OrderTrackingPage() {
   // ✅ نافذة التقييم بعد استلام الطلب — تفتح تلقائياً مرة واحدة عند أول
   //    وصول للحالة Delivered بلا ratedAt، ويقدر المستخدم يعود إليها بزر
   const [ratingOpen, setRatingOpen] = useState(false);
+  const [driverRatingOpen, setDriverRatingOpen] = useState(false);
+  const [pickupBusy, setPickupBusy] = useState(false);
+  const [pickupError, setPickupError] = useState("");
+  const [pickupDone, setPickupDone] = useState(false);
+  const { features } = useFeatures();
   // ✅ تعديل الطلب بعد إنشائه (عنوان/ملاحظات/جدولة) — بحدود الخادم
   const [editOpen, setEditOpen] = useState(false);
   const [editBusy, setEditBusy] = useState(false);
@@ -219,8 +230,19 @@ export default function OrderTrackingPage() {
     );
   }
 
-  const stepIndex = STEPS.indexOf(activeOrder.status);
+  const isPickupOrder = activeOrder.fulfillmentMode === "pickup";
+  const activeSteps = isPickupOrder ? PICKUP_STEPS : STEPS;
+  const stepIndex = activeSteps.indexOf(activeOrder.status);
   const isCancelled = activeOrder.status === "Cancelled";
+  const canConfirmPickup = isPickupOrder && activeOrder.status === "Ready" && !pickupDone;
+  const canRateRestaurant =
+    activeOrder.status === "Delivered" && features.ratings.restaurantEnabled && !activeOrder.ratedAt;
+  const canRateDriver =
+    activeOrder.status === "Delivered"
+    && !isPickupOrder
+    && Boolean(activeOrder.courierId)
+    && features.ratings.driverEnabled
+    && !activeOrder.driverRatedAt;
   const statusHistory = activeOrder.statusHistory || [];
   const courierWhatsApp = whatsappUrl(
     activeOrder.courierPhone,
@@ -306,7 +328,7 @@ export default function OrderTrackingPage() {
         activeOrder.status !== "Scheduled" &&
         activeOrder.status !== "Rejected" && (
       <ol className="glass mb-5 space-y-0 rounded-3xl p-4">
-        {STEPS.map((step, i) => {
+        {activeSteps.map((step, i) => {
           const done = i <= stepIndex;
           const current = i === stepIndex;
           return (
@@ -321,7 +343,7 @@ export default function OrderTrackingPage() {
                 >
                   {done ? <Check className="size-4" /> : i + 1}
                 </span>
-                {i < STEPS.length - 1 && (
+                {i < activeSteps.length - 1 && (
                   <span
                     className={`mt-1 min-h-4 w-0.5 flex-1 ${
                       i < stepIndex ? "bg-accent" : "bg-foreground/10"
@@ -350,16 +372,145 @@ export default function OrderTrackingPage() {
         )}
 
       <div className="glass mb-4 rounded-3xl p-4">
-        <p className="mb-1 text-sm font-bold">التوصيل إلى</p>
-        <p className="text-sm text-foreground-muted">
-          {activeOrder.customerPhone
-            ? `${activeOrder.customerName} · ${activeOrder.customerPhone}`
-            : activeOrder.customerName}
-        </p>
-        <p className="mt-1 text-sm text-foreground">
-          {activeOrder.deliveryAddressDetails || activeOrder.deliveryAddress}
-        </p>
+        {isPickupOrder ? (
+          <>
+            <p className="mb-1 flex items-center gap-1.5 text-sm font-bold">
+              <Store className="size-4 text-primary" /> استلام من {activeOrder.restaurantName}
+            </p>
+            <p className="text-sm text-foreground">
+              {activeOrder.pickupAddress || activeOrder.restaurantName}
+            </p>
+            {activeOrder.pickupPhone && (
+              <a
+                href={`tel:${activeOrder.pickupPhone}`}
+                className="mt-2 inline-flex items-center gap-1 text-xs font-bold text-accent"
+              >
+                <Phone className="size-3.5" /> {activeOrder.pickupPhone}
+              </a>
+            )}
+            <p className="mt-2 rounded-xl bg-secondary px-3 py-2 text-[11px] leading-relaxed text-foreground-muted">
+              لا يوجد مندوب لهذا الطلب. عند جاهزيته توجّه للمطعم واستلمه، ثم أكّد الاستلام
+              بالزر بالأسفل لإغلاق الطلب وإضافة نقاطك.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mb-1 text-sm font-bold">التوصيل إلى</p>
+            <p className="text-sm text-foreground-muted">
+              {activeOrder.customerPhone
+                ? `${activeOrder.customerName} · ${activeOrder.customerPhone}`
+                : activeOrder.customerName}
+            </p>
+            <p className="mt-1 text-sm text-foreground">
+              {activeOrder.deliveryAddressDetails || activeOrder.deliveryAddress}
+            </p>
+          </>
+        )}
       </div>
+
+      {/* ✅ محادثة الطلب — تُخفى إذا عطّلتها الإدارة أو أُغلق الطلب */}
+      <div className="mb-4">
+        <OrderChat
+          orderId={activeOrder.id}
+          enabled={features.chat.enabled}
+          closed={isCancelled || activeOrder.status === "Delivered" || activeOrder.status === "Rejected"}
+          maxLength={features.chat.maxMessageLength}
+          title="محادثة الطلب (المطعم/المندوب)"
+        />
+      </div>
+
+      {/* ✅ تأكيد استلام طلب الاستلام من المطعم — يُغلق الطلب ويضيف النقاط */}
+      {isPickupOrder && activeOrder.status === "Delivered" && (
+        <div className="glass mb-4 rounded-3xl border border-accent/30 bg-accent/10 p-4 text-center">
+          <p className="text-sm font-bold text-accent">تم استلام طلبك بنجاح ✅</p>
+          {typeof activeOrder.pointsAwarded === "number" && activeOrder.pointsAwarded > 0 && (
+            <p className="mt-1 text-[11px] font-semibold text-foreground-muted">
+              أُضيفت {activeOrder.pointsAwarded} نقطة إلى رصيدك.
+            </p>
+          )}
+          <Link href="/rewards" className="mt-2 inline-block text-xs font-bold text-primary underline">
+            عرض نقاطي
+          </Link>
+        </div>
+      )}
+
+      {canConfirmPickup && (
+        <div className="glass mb-4 rounded-3xl p-4">
+          <button
+            type="button"
+            disabled={pickupBusy}
+            onClick={async () => {
+              setPickupBusy(true);
+              setPickupError("");
+              const res = await confirmPickupOrder(activeOrder.id);
+              setPickupBusy(false);
+              if (res.ok) {
+                setPickupDone(true);
+              } else {
+                setPickupError(res.message);
+              }
+            }}
+            className="no-select touch-target flex w-full items-center justify-center gap-2 rounded-2xl bg-primary py-3.5 text-sm font-extrabold text-white disabled:opacity-60"
+          >
+            {pickupBusy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}
+            {pickupBusy ? "جارٍ التأكيد…" : "أكدت استلام الطلب من المطعم"}
+          </button>
+          {pickupError && (
+            <p className="mt-2 rounded-xl bg-danger/10 px-3 py-2 text-[11px] font-bold text-danger" role="alert">
+              {pickupError}
+            </p>
+          )}
+          <p className="mt-2 text-center text-[10px] text-foreground-muted">
+            اضغط فقط بعد استلامك الطعام فعلياً — لا يمكن التراجع عن هذا الإجراء.
+          </p>
+        </div>
+      )}
+
+      {/* ✅ تقييم المطعم والمندوب بعد اكتمال الطلب */}
+      {activeOrder.status === "Delivered" && (canRateRestaurant || canRateDriver) && (
+        <div className="glass mb-4 rounded-3xl p-4">
+          <p className="mb-2 flex items-center gap-1.5 text-sm font-bold">
+            <Star className="size-4 text-amber-400" /> قيّم تجربتك
+          </p>
+          <div className="flex gap-2">
+            {canRateRestaurant && (
+              <button
+                type="button"
+                onClick={() => setRatingOpen(true)}
+                className="no-select touch-target flex-1 rounded-xl bg-primary/15 py-2.5 text-xs font-bold text-primary"
+              >
+                تقييم المطعم
+              </button>
+            )}
+            {canRateDriver && (
+              <button
+                type="button"
+                onClick={() => setDriverRatingOpen(true)}
+                className="no-select touch-target flex-1 rounded-xl bg-accent/15 py-2.5 text-xs font-bold text-accent"
+              >
+                تقييم المندوب
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ✅ الإكرامية النقدية: تُحصَّل نقداً للمندوب ولا تدخل إيراد المنصة */}
+      {!isPickupOrder && activeOrder.tip && Number(activeOrder.tip.declared) > 0 && (
+        <div className="glass mb-4 flex items-start gap-2 rounded-3xl p-4">
+          <HandCoins className="mt-0.5 size-4 shrink-0 text-accent" />
+          <div className="text-xs">
+            <p className="font-bold">
+              إكرامية {formatPrice(Number(activeOrder.tip.declared))} نقداً للمندوب
+            </p>
+            <p className="mt-0.5 text-foreground-muted">
+              {activeOrder.tip.status === "confirmed"
+                ? "أكّد المندوب استلامها — شكراً لك."
+                : "لم تُحصَّل مع الطلب. أعطها للمندوب نقداً عند التسليم."}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ✅ إجراءات حسب الحالة: الاتصال بالمندوب أثناء التوصيل + الإلغاء قبل التحضير */}
       <div className="mb-4 flex gap-2">
@@ -566,11 +717,22 @@ export default function OrderTrackingPage() {
         </div>
       )}
 
-      <RatingDialog
+      <DetailedRatingDialog
         orderId={activeOrder.id}
-        restaurantName={activeOrder.restaurantName}
+        targetType="restaurant"
+        targetName={activeOrder.restaurantName}
+        subScores={features.ratings.restaurantSubScores}
         open={ratingOpen}
         onClose={() => setRatingOpen(false)}
+      />
+
+      <DetailedRatingDialog
+        orderId={activeOrder.id}
+        targetType="driver"
+        targetName={activeOrder.courierName || "المندوب"}
+        subScores={features.ratings.driverSubScores}
+        open={driverRatingOpen}
+        onClose={() => setDriverRatingOpen(false)}
       />
     </AppShell>
   );

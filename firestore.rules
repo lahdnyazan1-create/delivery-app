@@ -144,7 +144,50 @@ service cloud.firestore {
 
     // ✅ التقييمات: العرض العام يمر عبر getRestaurantRatings (الاسم فقط)،
     //    والأدمن وحده يقرأ المستندات الخام (تحتوي userId).
-    match /ratings/{ratingId} { allow read: if isAdmin(); allow write: if false; }
+    match /ratings/{ratingId} {
+      // ✅ صاحب التقييم يقرأ تقييمه فقط (لعرضه في صفحة الطلب)، والأدمن الكل
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ✅ تقييم المندوبين: منفصل عن تقييم المطعم، ونفس القيود
+    match /driverRatings/{ratingId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ✅ بلاغات التقييمات — الإدارة فقط
+    match /ratingReports/{reportId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // ✅ دفتر نقاط الولاء: المستخدم يقرأ نقاطه فقط، والكتابة من الدوال حصراً
+    match /pointsLedger/{entryId} {
+      allow read: if isFinance() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow write: if false;
+    }
+
+    // ✅ حساب المكافآت: رصيد المستخدم يُقرأ من getRewardsOverview،
+    //    والقراءة المباشرة مسموحة لصاحب الحساب فقط (بلا كتابة).
+    match /rewardAccounts/{userId} {
+      allow read: if isFinance() || (isSignedIn() && request.auth.uid == userId);
+      allow write: if false;
+    }
+
+    // ✅ الإكراميات النقدية: صاحب الطلب والمندوب والإدارة يقرأون، الكتابة من الدوال
+    match /tips/{tipId} {
+      allow read: if isFinance()
+        || (isSignedIn() && (resource.data.userId == request.auth.uid
+                             || resource.data.courierId == request.auth.uid));
+      allow write: if false;
+    }
+
+    // ✅ سجل تدقيق الإدارة (تغيير الإعدادات/التقييمات/النقاط) — الإدارة فقط
+    match /adminAuditLog/{entryId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
     
     match /notifications/{notificationId} {
       allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || (resource.data.audience == "couriers" && isCourier()) || isAdmin());
@@ -170,6 +213,17 @@ service cloud.firestore {
       allow update: if false;
       // ✅ لا يُحذف طلب أبداً — له أثر مالي/تدقيقي ويُلغى بدل حذفه.
       allow delete: if false;
+    }
+
+    // ✅ المحادثة داخل الطلب: قراءة المشاركين فقط، والكتابة عبر الدالة حصراً
+    match /orders/{orderId}/messages/{messageId} {
+      allow read: if isSignedIn() && (
+        isAdmin()
+        || get(/databases/$(database)/documents/orders/$(orderId)).data.userId == request.auth.uid
+        || get(/databases/$(database)/documents/orders/$(orderId)).data.courierId == request.auth.uid
+        || canManageRestaurant(get(/databases/$(database)/documents/orders/$(orderId)).data.restaurantId)
+      );
+      allow write: if false;
     }
 
     // ✅ مركز الدعم: العميل يقرأ تذاكره فقط والإدارة الكل؛ كل كتابة عبر
@@ -204,7 +258,10 @@ service cloud.firestore {
     match /platformSettings/{docId} {
       // ✅ general عام (رسالة الصيانة/الدعم)، finance للإدارة/المالية فقط.
       allow read: if docId == 'general' || isFinance();
-      allow write: if isAdmin();
+      // ✅ لا كتابة من المتصفح إطلاقاً: كل تعديل يمرّ عبر دوال الخادم
+      //    (updatePlatformSettings / updateFeatureSettings) للتحقق والتدقيق.
+      //    كان isAdmin() يسمح بتجاوز التحقق وكتابة features/finance مباشرة.
+      allow write: if false;
     }
 
     // ✅ محفظة المنصة (العمولات) — قراءة أدمن فقط، كتابة من الدوال

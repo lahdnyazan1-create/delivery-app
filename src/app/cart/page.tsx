@@ -23,6 +23,11 @@ import { formatPrice } from "@/constants/currency";
 import { fetchAddresses, formatSavedAddress } from "@/lib/addresses";
 import type { SavedAddress } from "@/types/database";
 import { isWithinOpeningHours } from "@/lib/openingHours";
+import { useFeatures, pickupAllowedFor, pointsToCurrency } from "@/lib/features";
+import { FulfillmentToggle } from "@/components/cart/FulfillmentToggle";
+import { PointsRedeemer } from "@/components/cart/PointsRedeemer";
+import { TipSelector } from "@/components/cart/TipSelector";
+import { PickupInfo } from "@/components/cart/PickupInfo";
 
 function toLocalInputValue(ms: number): string {
   const d = new Date(ms);
@@ -52,9 +57,23 @@ export default function CartPage() {
     setDeliveryAddressDetails,
     orderNotes,
     setOrderNotes,
+    fulfillmentMode,
+    setFulfillmentMode,
+    setPickupConfig,
+    pointsToRedeem,
+    setPointsToRedeem,
+    tipAmount,
+    setTipAmount,
   } = useAppStore();
 
-  const { subtotal, discount, deliveryFee, total } = getCartTotal();
+  const totals = getCartTotal();
+  const { subtotal, discount, deliveryFee } = totals;
+  const { features } = useFeatures();
+  const isPickup = fulfillmentMode === "pickup";
+  // ✅ القيمة التقديرية لخصم النقاط — الخادم يعيد حسابها دائماً
+  const pointsDiscount = pointsToCurrency(pointsToRedeem, features);
+  const total = Math.max(0, Math.round((subtotal - discount - pointsDiscount + deliveryFee + totals.pickupFee) * 100) / 100);
+  const tipTotal = isPickup ? 0 : tipAmount;
 
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
@@ -106,10 +125,28 @@ export default function CartPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid]);
 
+  // ✅ مزامنة إعدادات الاستلام من المنصة + إرجاع الوضع للتوصيل إن أُغلق للمطعم
+  useEffect(() => {
+    setPickupConfig({ fee: features.pickup.fee, minOrder: features.pickup.minOrder });
+    if (isPickup && !pickupAllowedFor(features, cartRestaurantId)) {
+      setFulfillmentMode("delivery");
+      setPointsToRedeem(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [features.pickup.fee, features.pickup.minOrder, cartRestaurantId, isPickup]);
+
+  // ✅ لا إكرامية على طلبات الاستلام ولا على طلبات غير مؤهلة
+  useEffect(() => {
+    if (isPickup && tipAmount > 0) setTipAmount(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPickup]);
+
   const hasZone = Boolean(selectedZoneId);
   const hasAddressDetails = Boolean(deliveryAddressDetails.trim().length >= 3);
   const canCheckout = Boolean(
-    isAuthenticated && hasZone && hasAddressDetails && cart.length > 0,
+    isAuthenticated
+      && cart.length > 0
+      && (isPickup || (hasZone && hasAddressDetails)),
   );
   const cartRestaurant = getRestaurant(cartRestaurantId || "");
 
@@ -162,11 +199,13 @@ export default function CartPage() {
 
   const checkoutLabel = !isAuthenticated
     ? "يتطلب تسجيل الدخول"
-    : !hasZone
-      ? "اختر منطقة التوصيل"
-      : !hasAddressDetails
-        ? "أضف تفاصيل العنوان"
-        : "اسحب لتأكيد الطلب";
+    : isPickup
+      ? "اسحب لتأكيد طلب الاستلام"
+      : !hasZone
+        ? "اختر منطقة التوصيل"
+        : !hasAddressDetails
+          ? "أضف تفاصيل العنوان"
+          : "اسحب لتأكيد الطلب";
 
   return (
     <AppShell>
@@ -181,6 +220,23 @@ export default function CartPage() {
           </p>
         )}
       </div>
+
+      {visibleCart.length > 0 && (
+        <FulfillmentToggle
+          features={features}
+          restaurantId={cartRestaurantId}
+          restaurantName={cartRestaurant?.name}
+          value={fulfillmentMode}
+          onChange={(mode) => {
+            setFulfillmentMode(mode);
+            if (mode === "pickup") {
+              setPointsToRedeem(0);
+              setTipAmount(0);
+            }
+          }}
+          subTotal={subtotal}
+        />
+      )}
 
       {visibleCart.length === 0 ? (
         <div className="glass space-y-3 rounded-3xl px-5 py-10 text-center">
@@ -283,8 +339,17 @@ export default function CartPage() {
             </AnimatePresence>
           </ul>
 
+          {isPickup && (
+            <PickupInfo
+              restaurantName={cartRestaurant?.name}
+              address={cartRestaurant?.address}
+              phone={cartRestaurant?.phone}
+              prepMinutes={features.pickup.defaultPrepMinutes}
+            />
+          )}
+
           {/* قسم اختيار منطقة التوصيل + تفاصيل العنوان (موحّد مع البروفايل) */}
-          <div className="glass mb-5 rounded-3xl p-4" dir="rtl">
+          <div className={`glass mb-5 rounded-3xl p-4 ${isPickup ? "hidden" : ""}`} dir="rtl">
             <div className="mb-3 flex items-center gap-2">
               <MapPin className="size-4 text-primary" />
               <p className="text-sm font-bold">التوصيل</p>
@@ -449,6 +514,23 @@ export default function CartPage() {
             />
           </div>
 
+          <PointsRedeemer
+            features={features}
+            isAuthenticated={isAuthenticated}
+            foodValue={Math.max(0, subtotal - discount)}
+            value={pointsToRedeem}
+            onChange={setPointsToRedeem}
+          />
+
+          {!isPickup && (
+            <TipSelector
+              features={features}
+              value={tipAmount}
+              onChange={setTipAmount}
+              disabled={!isAuthenticated}
+            />
+          )}
+
           {appliedPromo ? (
             <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-accent/30 bg-accent/10 px-4 py-2.5">
               <p className="text-xs font-bold text-accent">
@@ -500,13 +582,25 @@ export default function CartPage() {
               <span>{formatPrice(subtotal)}</span>
             </div>
             <div className="flex justify-between text-foreground-muted">
-              <span>التوصيل</span>
-              <span>{formatPrice(deliveryFee)}</span>
+              <span>{isPickup ? "رسم الاستلام" : "التوصيل"}</span>
+              <span>{formatPrice(isPickup ? totals.pickupFee : deliveryFee)}</span>
             </div>
             {discount > 0 && (
               <div className="flex justify-between text-accent">
                 <span>خصم ({appliedPromo})</span>
                 <span>-{formatPrice(discount)}</span>
+              </div>
+            )}
+            {pointsDiscount > 0 && (
+              <div className="flex justify-between text-accent">
+                <span>خصم النقاط ({pointsToRedeem} نقطة)</span>
+                <span>-{formatPrice(pointsDiscount)}</span>
+              </div>
+            )}
+            {tipTotal > 0 && (
+              <div className="flex justify-between text-foreground-muted">
+                <span>إكرامية نقدية للمندوب (لا تُحصَّل مع الطلب)</span>
+                <span>{formatPrice(tipTotal)}</span>
               </div>
             )}
             <div className="flex justify-between border-t border-glass-border pt-2 text-base font-extrabold text-foreground">

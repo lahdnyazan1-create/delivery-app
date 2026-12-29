@@ -26,12 +26,17 @@ import {
   Wallet,
   MessageCircle,
   Download,
+  HandCoins,
+  Loader2,
 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { RequireRole } from "@/components/auth/RequireRole";
 import { useAppStore } from "@/store/useAppStore";
 import { useToastStore } from "@/store/useToastStore";
 import { getMyReferralCode, respondToCourierInvite } from "@/lib/orders";
+import { confirmTip } from "@/lib/rewards";
+import { useFeatures } from "@/lib/features";
+import { OrderChat } from "@/components/chat/OrderChat";
 import { db } from "@/lib/firebase";
 import { doc, getDoc } from "firebase/firestore";
 import { formatPrice } from "@/constants/currency";
@@ -42,6 +47,8 @@ import type { Order } from "@/types/database";
 function DriverDashboardContent() {
   const router = useRouter();
   const showError = useToastStore((s) => s.error);
+  const showSuccess = useToastStore((s) => s.success);
+  const { features } = useFeatures();
   const {
     orders,
     availableOrders: boardEntries,
@@ -53,6 +60,7 @@ function DriverDashboardContent() {
   const [tab, setTab] = useState<"my-orders" | "available" | "earnings">("my-orders");
   const [claiming, setClaiming] = useState<string | null>(null);
   const [delivering, setDelivering] = useState<string | null>(null);
+  const [tipBusy, setTipBusy] = useState<string | null>(null);
 
   // ✅ نظام كود الإحالة — كود الدعوة الخاص بالسائق + الدعوات المعلقة الموجهة له
   const [myReferralCode, setMyReferralCode] = useState<string | null>(null);
@@ -180,6 +188,17 @@ function DriverDashboardContent() {
     [deliveredHistory, todayStart],
   );
   const todayCash = todayDelivered.reduce((sum, o) => sum + (o.paymentMethod === "CASH" ? o.total : 0), 0);
+  // ✅ الإكراميات: لا تدخل الأرباح ولا المستحقات — تُعرض بنداً منفصلاً
+  const pendingTips = useMemo(
+    () => deliveredHistory.filter((o) => (o.tip?.declared || 0) > 0 && o.tip?.status !== "confirmed"),
+    [deliveredHistory],
+  );
+  const confirmedTipsTotal = useMemo(
+    () => deliveredHistory
+      .filter((o) => o.tip?.status === "confirmed")
+      .reduce((sum, o) => sum + (o.tip?.confirmed || o.tip?.declared || 0), 0),
+    [deliveredHistory],
+  );
   const totalDeliveredCash = deliveredHistory.reduce(
     (sum, o) => sum + (o.paymentMethod === "CASH" ? o.total : 0),
     0,
@@ -455,6 +474,61 @@ function DriverDashboardContent() {
             </div>
           </div>
 
+          {/* ✅ الإكراميات النقدية — تأكيد الاستلام، وخارج المستحقات والإيراد */}
+          <div className="glass rounded-2xl p-4">
+            <h3 className="mb-1 flex items-center gap-2 text-sm font-bold">
+              <HandCoins className="size-4 text-accent" /> إكراميات نقدية
+            </h3>
+            <p className="mb-2 text-[11px] leading-relaxed text-foreground-muted">
+              تُدفع لك نقداً من العميل مباشرة — لا تُحصَّل للإدارة ولا تُخصم من مستحقاتك.
+              أكّد استلامها لتظهر بحالتها الصحيحة.
+            </p>
+            <div className="mb-2 flex gap-2 text-[11px]">
+              <span className="rounded-full bg-accent/15 px-2.5 py-1 font-bold text-accent">
+                مؤكدة: {formatPrice(confirmedTipsTotal)}
+              </span>
+              <span className="rounded-full bg-secondary px-2.5 py-1 font-bold text-foreground-muted">
+                بانتظار التأكيد: {pendingTips.length}
+              </span>
+            </div>
+            {pendingTips.length === 0 ? (
+              <p className="rounded-xl bg-secondary px-3 py-3 text-center text-[11px] text-foreground-muted">
+                لا توجد إكراميات بانتظار التأكيد.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {pendingTips.slice(0, 8).map((order) => (
+                  <li key={order.id} className="flex items-center justify-between gap-2 rounded-xl bg-secondary px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="truncate font-bold">{order.restaurantName}</p>
+                      <p className="text-[10px] text-foreground-muted">
+                        #{order.id.slice(-6)} · إكرامية {formatPrice(order.tip?.declared || 0)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={tipBusy === order.id}
+                      onClick={async () => {
+                        setTipBusy(order.id);
+                        const result = await confirmTip(order.id);
+                        setTipBusy(null);
+                        if (result.ok) {
+                          showSuccess(`تم تأكيد إكرامية ${formatPrice(result.confirmed)}`);
+                        } else {
+                          showError(result.message);
+                        }
+                      }}
+                      className="flex shrink-0 items-center gap-1 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-60"
+                    >
+                      {tipBusy === order.id ? <Loader2 className="size-3 animate-spin" /> : <CheckCircle2 className="size-3" />}
+                      استلمتها
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
               <h3 className="text-sm font-bold">سجل التوصيلات ({deliveredHistory.length})</h3>
@@ -635,6 +709,15 @@ function DriverDashboardContent() {
                       <MapPin className="size-3.5" aria-hidden /> فتح الموقع في الخرائط 🗺️
                     </a>
                   )}
+
+                {/* ✅ محادثة الطلب مع العميل — محصورة بالطلب وبالمشاركين فقط */}
+                <OrderChat
+                  orderId={order.id}
+                  enabled={features.chat.enabled}
+                  closed={order.status === "Delivered" || order.status === "Cancelled" || order.status === "Rejected"}
+                  maxLength={features.chat.maxMessageLength}
+                  title="محادثة العميل"
+                />
 
                 <button
                   type="button"

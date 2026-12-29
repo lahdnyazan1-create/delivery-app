@@ -181,6 +181,21 @@ export default function OrderHistory() {
                   <span>قيّم</span>
                 </button>
               )}
+              {/* ✅ تقييم المندوب منفصل عن تقييم المطعم — مرة واحدة لكل طلب */}
+              {order.status === "Delivered"
+                && order.ratedAt
+                && order.courierId
+                && order.fulfillmentMode !== "pickup"
+                && !order.driverRatedAt && (
+                <button
+                  type="button"
+                  onClick={() => handleRate(order)}
+                  className="no-select touch-target flex items-center gap-1.5 rounded-xl bg-secondary px-3 py-2 text-xs font-bold text-accent shadow-sm active:scale-95 transition-all"
+                >
+                  <Star className="size-3.5" />
+                  <span>قيّم المندوب</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleQuickReOrder(order.items, order.restaurantId)}

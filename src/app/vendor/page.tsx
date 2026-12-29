@@ -12,6 +12,8 @@ import { playSound, triggerHaptic } from "@/lib/sound-haptics";
 import { STATUS_LABELS_AR } from "@/constants/orderStatuses";
 import { subscribeRestaurantOrders, setRestaurantAcceptingOrders } from "@/lib/firestore";
 import { formatPrice } from "@/constants/currency";
+import { useFeatures } from "@/lib/features";
+import { OrderChat } from "@/components/chat/OrderChat";
 import { MenuManager } from "@/components/vendor/MenuManager";
 import { VendorFinance } from "@/components/vendor/VendorFinance";
 import { OpeningHoursEditor } from "@/components/vendor/OpeningHoursEditor";
@@ -21,6 +23,7 @@ import type { Order, OrderStatus } from "@/types/database";
 function VendorDashboardContent() {
   const router = useRouter();
   const { user, logoutUser, restaurants, updateOrderStatus } = useAppStore();
+  const { features } = useFeatures();
 
   const myRestaurant = useMemo(
     () =>
@@ -282,6 +285,11 @@ function VendorDashboardContent() {
                     <Wallet className="size-3" />
                     {order.paymentMethod === "CASH" ? "كاش" : "مدفوع مسبقاً"}
                   </span>
+                  {order.fulfillmentMode === "pickup" && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-2 py-0.5 text-[11px] font-bold text-primary">
+                      <Store className="size-3" /> استلام من المطعم
+                    </span>
+                  )}
                 </div>
 
                 <button type="button" onClick={() => setExpandedOrderId(isExpanded ? null : order.id)} className="text-xs flex items-center gap-1 text-foreground-muted hover:text-foreground">
@@ -307,9 +315,28 @@ function VendorDashboardContent() {
                     ))}
                     <div className="flex items-start gap-2 pt-2 text-xs text-foreground-muted">
                       <Clock className="size-3.5 shrink-0 mt-0.5" />
-                      <span>{order.deliveryAddressDetails}</span>
+                      <span>
+                        {order.fulfillmentMode === "pickup"
+                          ? "استلام من المطعم — لا يوجد مندوب ولا عنوان توصيل"
+                          : order.deliveryAddressDetails}
+                      </span>
                     </div>
                   </div>
+                )}
+
+                {/* ✅ محادثة الطلب مع العميل/المندوب */}
+                {(order.status === "Pending" || order.status === "Accepted"
+                  || order.status === "Preparing" || order.status === "Ready"
+                  || order.status === "Assigned" || order.status === "PickedUp"
+                  || order.status === "OnTheWay") && (
+                  <OrderChat
+                    orderId={order.id}
+                    enabled={features.chat.enabled}
+                    /* القائمة تعرض الطلبات النشطة فقط؛ والخادم يرفض أي رسالة على طلب مغلق */
+                    closed={false}
+                    maxLength={features.chat.maxMessageLength}
+                    title="محادثة الطلب"
+                  />
                 )}
 
                 {order.status === "Scheduled" && (
@@ -350,12 +377,24 @@ function VendorDashboardContent() {
                 {order.status === "Preparing" && (
                   <div className="border-t border-glass-border pt-3">
                     <button type="button" disabled={isActing} onClick={() => handleTransition(order.id, "Ready")} className="no-select touch-target w-full flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white disabled:opacity-60">
-                      <PackageCheck className="size-4" /> الطلب جاهز
+                      <PackageCheck className="size-4" />
+                      {order.fulfillmentMode === "pickup" ? "جاهز للاستلام" : "الطلب جاهز"}
                     </button>
                   </div>
                 )}
 
-                {order.status === "Ready" && (
+                {order.status === "Ready" && order.fulfillmentMode === "pickup" && (
+                  <div className="border-t border-glass-border pt-3">
+                    <p className="rounded-xl bg-amber-500/10 px-3 py-2 text-center text-xs font-bold text-amber-500">
+                      بانتظار العميل لاستلام الطلب من المطعم
+                    </p>
+                    <p className="mt-1.5 text-center text-[10px] text-foreground-muted">
+                      يؤكد العميل الاستلام من تطبيقه، فيُغلق الطلب وتُحتسب النقاط تلقائياً.
+                    </p>
+                  </div>
+                )}
+
+                {order.status === "Ready" && order.fulfillmentMode !== "pickup" && (
                   <div className="border-t border-glass-border pt-3">
                     <p className="mb-2 text-center text-xs font-bold text-foreground-muted">بانتظار استلام مندوب...</p>
                     {/* ✅ "اطلب مندوب" — Push لكل المندوبين المسجلين للإشعارات */}

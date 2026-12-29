@@ -17,6 +17,12 @@ export interface PlaceOrderPayload {
   customerLng?: number | null;
   paymentMethod?: PaymentMethod;
   scheduledFor?: number | null;
+  /** ✅ استلام من المطعم — الغياب/التوصيل = السلوك القديم */
+  fulfillmentMode?: "delivery" | "pickup";
+  /** ✅ نقاط ولاء يريد العميل استبدالها (الخادم يتحقق من الرصيد) */
+  pointsToRedeem?: number;
+  /** ✅ إكرامية نقدية للمندوب — تُحصَّل نقداً ولا تدخل الإيراد */
+  tipAmount?: number;
 }
 
 export interface PlaceOrderResponse {
@@ -42,13 +48,21 @@ export async function placeOrder(params: {
   customerLng?: number | null;
   idempotencyKey?: string;
   scheduledFor?: number | null;
+  fulfillmentMode?: "delivery" | "pickup";
+  pointsToRedeem?: number;
+  tipAmount?: number;
 }): Promise<{ ok: true; orderId: string; order: Order } | { ok: false; message: string }> {
   const { restaurantId, cart, promoCode = null, zoneId, deliveryAddressDetails, orderNotes, paymentMethod, customerLat = null, customerLng = null, idempotencyKey, scheduledFor = null } = params;
+  const fulfillmentMode: "delivery" | "pickup" = params.fulfillmentMode === "pickup" ? "pickup" : "delivery";
+  const isPickup = fulfillmentMode === "pickup";
 
   if (cart.length === 0) return { ok: false, message: "السلة فارغة" };
   if (!restaurantId) return { ok: false, message: "لم يتم تحديد مطعم" };
-  if (!zoneId) return { ok: false, message: "يجب اختيار منطقة التوصيل" };
-  if (!deliveryAddressDetails || deliveryAddressDetails.trim().length < 3) return { ok: false, message: "يرجى إدخال تفاصيل العنوان" };
+  // ✅ الاستلام لا يحتاج منطقة ولا عنواناً — التوصيل يحتاجهما
+  if (!isPickup && !zoneId) return { ok: false, message: "يجب اختيار منطقة التوصيل" };
+  if (!isPickup && (!deliveryAddressDetails || deliveryAddressDetails.trim().length < 3)) {
+    return { ok: false, message: "يرجى إدخال تفاصيل العنوان" };
+  }
 
   try {
     const response = await placeOrderFn({
@@ -57,13 +71,16 @@ export async function placeOrder(params: {
       items: cart.map((c) => ({ dishId: c.dishId, quantity: c.quantity, notes: c.notes || "", selectedAddons: c.selectedAddons || [] })),
       promoCode,
       idempotencyKey: idempotencyKey || generateIdempotencyKey(),
-      zoneId,
-      deliveryAddressDetails: deliveryAddressDetails.trim(),
+      zoneId: zoneId || "",
+      deliveryAddressDetails: (deliveryAddressDetails || "").trim(),
       orderNotes: orderNotes?.trim() || "",
       paymentMethod,
       customerLat,
       customerLng,
       scheduledFor,
+      fulfillmentMode,
+      pointsToRedeem: Math.max(0, Math.floor(Number(params.pointsToRedeem) || 0)),
+      tipAmount: isPickup ? 0 : Math.max(0, Number(params.tipAmount) || 0),
     });
 
     const { orderId, order } = response.data;
@@ -297,20 +314,33 @@ export interface RestaurantRatingEntry {
   comment: string;
   createdAt: number;
   customerName: string;
+  /** ✅ البنود الفرعية (جودة الطعام/الدقة/التغليف) */
+  scores?: Record<string, number>;
+}
+
+/** ✅ ملخص التقييمات: متوسط + عدد + توزيع النجوم + متوسطات البنود */
+export interface RestaurantRatingSummary {
+  average: number;
+  count: number;
+  distribution: Record<string, number>;
+  subScores: Record<string, number>;
 }
 
 const getRatingsFn = httpsCallable<
   { restaurantId: string },
-  { ok: boolean; ratings: RestaurantRatingEntry[] }
+  { ok: boolean; ratings: RestaurantRatingEntry[]; summary?: RestaurantRatingSummary }
 >(functionsRegional, "getRestaurantRatings");
 
-/** آخر تقييمات مطعم مع تعليقاتها وأسماء أصحابها */
+/** آخر تقييمات مطعم مع تعليقاتها وأسماء أصحابها + الملخص */
 export async function getRestaurantRatings(
   restaurantId: string,
-): Promise<{ ok: true; ratings: RestaurantRatingEntry[] } | { ok: false; message: string }> {
+): Promise<
+  { ok: true; ratings: RestaurantRatingEntry[]; summary: RestaurantRatingSummary | null }
+  | { ok: false; message: string }
+> {
   try {
     const res = await getRatingsFn({ restaurantId });
-    return { ok: true, ratings: res.data.ratings || [] };
+    return { ok: true, ratings: res.data.ratings || [], summary: res.data.summary || null };
   } catch (error: unknown) {
     return { ok: false, message: extractErrorMessage(error, "تعذّر جلب التقييمات") };
   }

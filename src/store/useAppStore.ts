@@ -60,8 +60,17 @@ export const useAppStore = () => {
   const appliedPromo = useCartStore((s) => s.appliedPromo);
   const selectedZoneId = useCartStore((s) => s.selectedZoneId);
   const deliveryAddressDetails = useCartStore((s) => s.deliveryAddressDetails);
+  const fulfillmentMode = useCartStore((s) => s.fulfillmentMode);
+  const pointsToRedeem = useCartStore((s) => s.pointsToRedeem);
+  const tipAmount = useCartStore((s) => s.tipAmount);
   const orderNotes = useCartStore((s) => s.orderNotes);
   const setSelectedZoneId = useCartStore((s) => s.setSelectedZoneId);
+  const pickupFee = useCartStore((s) => s.pickupFee);
+  const pickupMinOrder = useCartStore((s) => s.pickupMinOrder);
+  const setFulfillmentMode = useCartStore((s) => s.setFulfillmentMode);
+  const setPickupConfig = useCartStore((s) => s.setPickupConfig);
+  const setPointsToRedeem = useCartStore((s) => s.setPointsToRedeem);
+  const setTipAmount = useCartStore((s) => s.setTipAmount);
   const setDeliveryAddressDetails = useCartStore((s) => s.setDeliveryAddressDetails);
   const setOrderNotes = useCartStore((s) => s.setOrderNotes);
   const addToCart = useCartStore((s) => s.addToCart);
@@ -123,9 +132,18 @@ export const useAppStore = () => {
     selectedZoneId,
     deliveryAddressDetails,
     orderNotes,
+    fulfillmentMode,
+    pickupFee,
+    pickupMinOrder,
+    pointsToRedeem,
+    tipAmount,
     setSelectedZoneId,
     setDeliveryAddressDetails,
     setOrderNotes,
+    setFulfillmentMode,
+    setPickupConfig,
+    setPointsToRedeem,
+    setTipAmount,
     addToCart,
     replaceCartAndAdd,
     removeFromCart,
@@ -151,10 +169,12 @@ export const useAppStore = () => {
       paymentMethod?: PaymentMethod,
       scheduledFor?: number | null,
     ) => {
-      if (!selectedZoneId) {
+      const isPickup = fulfillmentMode === "pickup";
+      // ✅ الاستلام لا يشترط منطقة توصيل ولا عنواناً — التوصيل يشترطهما
+      if (!isPickup && !selectedZoneId) {
         return { ok: false, message: "يرجى اختيار منطقة التوصيل" };
       }
-      if (!deliveryAddressDetails || deliveryAddressDetails.trim().length < 3) {
+      if (!isPickup && (!deliveryAddressDetails || deliveryAddressDetails.trim().length < 3)) {
         return { ok: false, message: "يرجى إدخال تفاصيل عنوان التوصيل" };
       }
 
@@ -162,7 +182,7 @@ export const useAppStore = () => {
         cart,
         restaurantId: cartRestaurantId,
         promoCode: appliedPromo,
-        zoneId: selectedZoneId,
+        zoneId: selectedZoneId || "",
         deliveryAddressDetails,
         orderNotes,
         paymentMethod,
@@ -175,8 +195,14 @@ export const useAppStore = () => {
           paymentMethod,
           customerLat: user?.lat ?? null,
           customerLng: user?.lng ?? null,
+          fulfillmentMode,
+          pointsToRedeem,
+          tipAmount,
         }),
         scheduledFor: scheduledFor ?? null,
+        fulfillmentMode,
+        pointsToRedeem,
+        tipAmount: isPickup ? 0 : tipAmount,
       });
       if (result.ok) {
         clearCart();
