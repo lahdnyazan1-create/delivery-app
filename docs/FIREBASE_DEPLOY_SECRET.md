@@ -105,6 +105,7 @@ firebase deploy --project zest-delivery-97e51
 | `Runtime Node.js 20 was decommissioned on 2026-10-31` | توقف دعم Node 20 على Functions | `engines.node = 22` و `functions.runtime = nodejs22` |
 | `Cannot access 'scheduler_1' before initialization`<br>`Functions codebase could not be analyzed` | استيراد `onSchedule` كان في منتصف `index.ts` (سطر 2971) وأول استخدام قبل ذلك (سطر 261) | نُقل الاستيراد إلى أعلى الملف |
 | `Cloud Billing API has not been used ... or it is disabled` | الـ API غير مفعّل على المشروع | `gcloud services enable cloudbilling.googleapis.com --project=zest-delivery-97e51` + التأكد من خطة Blaze |
+| `403 lacks IAM permission "cloudscheduler.jobs.update"` للدوال المجدولة الأربع | حساب النشر لا يدير مهام Cloud Scheduler | `roles/cloudscheduler.admin` |
 
 ### حالة النشر الحالية (بعد إصلاح الصلاحيات بمفتاح `KEY2`)
 
@@ -112,7 +113,8 @@ firebase deploy --project zest-delivery-97e51
 |---|---|---|
 | Hosting (oauth-site) | ✅ منشور | `v0.2.0-hosting` |
 | Firestore rules + 26 index + Storage rules | ✅ منشور | `v0.3.5-env-key2-rules` |
-| Cloud Functions | ⛔ يحتاج `iam.serviceAccounts.ActAs` | — |
+| Cloud Functions (24 دالة) | ✅ منشورة | `v0.5.0-env-key2-functions` |
+| الدوال المجدولة (4) | ⛔ تحتاج `roles/cloudscheduler.admin` | — |
 
 حساب النشر المستخدم: `zest-870@zest-delivery-97e51.iam.gserviceaccount.com`
 (سر `KEY2` داخل بيئة GitHub المسماة `KEY2`).
