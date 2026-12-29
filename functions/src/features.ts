@@ -231,30 +231,40 @@ export function computeOrderPoints(params: {
 }
 
 /**
- * منح نقاط طلب داخل معاملة التسليم. idempotent بمستند `pointsLedger/earn_{orderId}`.
- * يُستدعى من updateOrderStatus (توصيل) وconfirmPickupOrder (استلام) فقط.
+ * المرحلة الأولى من منح النقاط: قراءة فقط (يجب أن تُنفَّذ قبل أي كتابة داخل
+ * المعاملة — Firestore يمنع قراءة معاملات بعد كتابة). ترجع null إذا لا نقاط.
  */
-export async function awardOrderPointsTx(
+export interface PreparedOrderPoints {
+  earnRef: FirebaseFirestore.DocumentReference;
+  accountRef: FirebaseFirestore.DocumentReference;
+  userId: string;
+  orderId: string;
+  entry: Record<string, unknown>;
+  totalPoints: number;
+  after: number;
+}
+
+export async function prepareOrderPoints(
   t: FirebaseFirestore.Transaction,
   params: { orderId: string; order: Record<string, any>; userId: string; now: Timestamp },
-): Promise<{ awarded: number }> {
+): Promise<PreparedOrderPoints | null> {
   const { orderId, order, userId, now } = params;
   const cfg = await loadFeatures();
-  if (!cfg.rewards.enabled) return { awarded: 0 };
+  if (!cfg.rewards.enabled) return null;
 
   const earnId = `earn_${orderId}`;
   const earnRef = db.doc(`${POINTS_LEDGER}/${earnId}`);
   const existing = await t.get(earnRef);
-  if (existing.exists) return { awarded: 0 };
+  if (existing.exists) return null;
 
-  // عدد الطلبات المسلَّمة سابقاً — للقراءة فقط (لا يمكن الاستعلام داخل المعاملة)
+  // عدد الطلبات المُسلَّمة سابقاً — استعلام تجميعي خارج المعاملة (قراءة فقط)
   const deliveredSnap = await db.collection("orders")
     .where("userId", "==", userId).where("status", "==", "Delivered").count().get();
   const deliveredCountBefore = Math.max(0, deliveredSnap.data().count - 1);
 
   const calc = computeOrderPoints({ cfg: cfg.rewards, order, deliveredCountBefore, nowMs: now.toMillis() });
-  const totalPoints = calc.base + calc.bonuses.reduce((s, b) => s + b.points, 0);
-  if (totalPoints <= 0) return { awarded: 0 };
+  const totalPoints = calc.base + calc.bonuses.reduce((sum, b) => sum + b.points, 0);
+  if (totalPoints <= 0) return null;
 
   const accountRef = db.doc(`${REWARD_ACCOUNTS}/${userId}`);
   const accountSnap = await t.get(accountRef);
@@ -262,21 +272,39 @@ export async function awardOrderPointsTx(
   const after = before + totalPoints;
   const expiresAt = expiryFor(cfg.rewards, now.toDate());
 
-  t.set(earnRef, {
-    id: earnId, userId, orderId, type: "EARN", points: totalPoints,
-    balanceBefore: before, balanceAfter: after,
-    reason: calc.reason, source: "order_delivered",
-    breakdown: { base: calc.base, multiplier: calc.multiplier, bonuses: calc.bonuses },
-    expiresAt, expiresAtMs: expiresAt ? expiresAt.toMillis() : null, expired: false,
-    idempotencyKey: earnId, createdAt: now,
-  });
-  t.set(accountRef, {
-    userId, pointsBalance: after, lifetimeEarned: FieldValue.increment(totalPoints),
+  return {
+    earnRef,
+    accountRef,
+    userId,
+    orderId,
+    totalPoints,
+    after,
+    entry: {
+      id: earnId, userId, orderId, type: "EARN", points: totalPoints,
+      balanceBefore: before, balanceAfter: after,
+      reason: calc.reason, source: "order_delivered",
+      breakdown: { base: calc.base, multiplier: calc.multiplier, bonuses: calc.bonuses },
+      expiresAt, expiresAtMs: expiresAt ? expiresAt.toMillis() : null, expired: false,
+      idempotencyKey: earnId, createdAt: now,
+    },
+  };
+}
+
+/** المرحلة الثانية: كتابة القيود (تُنفَّذ بعد كل القراءات). */
+export function applyOrderPoints(
+  t: FirebaseFirestore.Transaction,
+  prepared: PreparedOrderPoints | null,
+  now: Timestamp,
+): number {
+  if (!prepared) return 0;
+  t.set(prepared.earnRef, prepared.entry);
+  t.set(prepared.accountRef, {
+    userId: prepared.userId, pointsBalance: prepared.after,
+    lifetimeEarned: FieldValue.increment(prepared.totalPoints),
     lastEarnAt: now, updatedAt: now,
   }, { merge: true });
-  t.set(db.doc(`users/${userId}`), { points: after, updatedAt: now }, { merge: true });
-
-  return { awarded: totalPoints };
+  t.set(db.doc(`users/${prepared.userId}`), { points: prepared.after, updatedAt: now }, { merge: true });
+  return prepared.totalPoints;
 }
 
 /** رصيد الاستبدال المتاح — يمنع استبدال نقاط حصل عليها المستخدم في نفس الطلب. */
@@ -616,6 +644,14 @@ export const confirmPickupOrder = onCall(callOpts, async (request) => {
     const total = round2(Math.max(0, subtotal - discount) + Math.max(0, Number(order.pickupFee) || 0));
     const tipDeclared = round2(Number(order?.tip?.declared) || 0);
 
+    // ✅ قراءات النقاط أولاً — Firestore يمنع أي قراءة معاملة بعد أول كتابة
+    const preparedPoints = await prepareOrderPoints(t, {
+      orderId, order: { ...order, total }, userId: order.userId, now,
+    }).catch((e) => {
+      console.error("[points] تعذّر تحضير النقاط:", e);
+      return null;
+    });
+
     t.update(orderRef, {
       status: "Delivered",
       updatedAt: now,
@@ -662,9 +698,9 @@ export const confirmPickupOrder = onCall(callOpts, async (request) => {
     }, { merge: true });
     t.set(db.doc(`orderBoard/${orderId}`), { available: false, updatedAt: now }, { merge: true });
 
-    // ✅ النقاط تُمنح هنا فقط بعد اكتمال الطلب فعلياً
-    const points = await awardOrderPointsTx(t, { orderId, order: { ...order, total }, userId: order.userId, now });
-    return { pointsAwarded: points.awarded, total };
+    // ✅ النقاط تُمنح هنا فقط بعد اكتمال الطلب فعلياً (كتابة بعد كل القراءات)
+    const pointsAwarded = applyOrderPoints(t, preparedPoints, now);
+    return { pointsAwarded, total };
   });
 
   await db.doc(`orders/${orderId}`).set(

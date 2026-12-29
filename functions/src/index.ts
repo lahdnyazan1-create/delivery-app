@@ -9,7 +9,8 @@ import { onSchedule } from "firebase-functions/v2/scheduler";
 // ✅ منطق الميزات (نقاط/استلام/تقييمات/إكراميات) في وحدة منفصلة لتقليل حجم هذا الملف
 import {
   loadFeatures as loadFeatureSettings,
-  awardOrderPointsTx,
+  prepareOrderPoints,
+  applyOrderPoints,
   redeemPointsTx,
 } from "./features";
 
@@ -1620,6 +1621,17 @@ export const updateOrderStatus = onCall(
           cashVariance: round2(collected - orderTotal),
         };
 
+        // ✅ قراءات النقاط قبل أول كتابة في المعاملة (قيد Firestore)
+        const preparedPoints = await prepareOrderPoints(t, {
+          orderId,
+          order: { ...orderData, total: orderTotal, deliveryFee },
+          userId: orderData.userId,
+          now,
+        }).catch((e) => {
+          console.error("[points] تعذّر تحضير نقاط الطلب:", e);
+          return null;
+        });
+
         t.update(orderRef, {
           ...baseUpdate,
           deliveredAt: now,
@@ -1744,19 +1756,8 @@ export const updateOrderStatus = onCall(
         t.delete(boardRef);
 
         // ✅ منح نقاط الولاء بعد التسليم الفعلي فقط (idempotent بمستند earn_{orderId}).
-        //    فشل النقاط لا يُفشل التسليم المالي — يُسجَّل فقط للمتابعة.
-        let pointsAwarded = 0;
-        try {
-          const points = await awardOrderPointsTx(t, {
-            orderId,
-            order: { ...orderData, total: orderTotal, deliveryFee },
-            userId: orderData.userId,
-            now,
-          });
-          pointsAwarded = points.awarded;
-        } catch (e) {
-          console.error("[points] فشل منح نقاط الطلب:", e);
-        }
+        //    الكتابة فقط هنا — كل قراءات النقاط تمّت قبل أول كتابة.
+        const pointsAwarded = applyOrderPoints(t, preparedPoints, now);
 
         return {
           ok: true,
