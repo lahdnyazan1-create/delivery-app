@@ -421,26 +421,6 @@
       ]
     },
     {
-      "collectionGroup": "rewardAccounts",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "pointsBalance",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
-      "collectionGroup": "tips",
-      "queryScope": "COLLECTION",
-      "fields": [
-        {
-          "fieldPath": "createdAt",
-          "order": "DESCENDING"
-        }
-      ]
-    },
-    {
       "collectionGroup": "tips",
       "queryScope": "COLLECTION",
       "fields": [
