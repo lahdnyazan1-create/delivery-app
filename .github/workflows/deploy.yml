@@ -131,6 +131,7 @@ jobs:
           TARGET="${{ github.event.inputs.target || '' }}"
           if [ -z "$TARGET" ]; then
             case "${GITHUB_REF_NAME:-}" in
+              *-frules*)    TARGET=frules ;;
               *-rules*)     TARGET=rules ;;
               *-functions*) TARGET=functions ;;
               *-hosting*)   TARGET=hosting ;;
@@ -141,7 +142,9 @@ jobs:
           echo "target=$TARGET" >> "$GITHUB_OUTPUT"
           case "$TARGET" in
             all)       echo "only=firestore:rules,firestore:indexes,storage,functions,hosting" >> "$GITHUB_OUTPUT" ;;
+            indexes)   echo "only=firestore:indexes" >> "$GITHUB_OUTPUT" ;;
             rules)     echo "only=firestore:rules,firestore:indexes,storage" >> "$GITHUB_OUTPUT" ;;
+            frules)    echo "only=firestore:rules,firestore:indexes" >> "$GITHUB_OUTPUT" ;;
             functions) echo "only=functions" >> "$GITHUB_OUTPUT" ;;
             hosting)   echo "only=hosting" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::هدف غير معروف"; exit 1 ;;
