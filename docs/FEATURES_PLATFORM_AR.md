@@ -12,7 +12,7 @@
 
 | القسم | أهم الحقول |
 | --- | --- |
-| `rewards` | enabled, programName, programDescription, pointsPerCurrency, minOrderForPoints, firstOrderBonus, streakCount, streakBonus, referralBonus, campaignStart/End, pointsExpiryDays, minRedeemPoints, pointValue, maxRedeemPointsPerOrder, maxRedeemPercentOfOrder, eligibleRestaurantIds, excludedRestaurantIds, eligibleOrderTypes, allowPickupEarn, allowCouponEarn, allowStackWithPromos, campaigns[] |
+| `rewards` | enabled, programName, programDescription, pointsPerCurrency, minOrderForPoints, firstOrderBonus, streakCount, streakBonus, streakWindowDays, campaignStart/End, pointsExpiryDays, minRedeemPoints, pointValue, maxRedeemPointsPerOrder, maxRedeemPercentOfOrder, eligibleRestaurantIds, excludedRestaurantIds, eligibleOrderTypes, allowPickupEarn, allowCouponEarn, allowStackWithPromos, campaigns[] |
 | `pickup` | enabled, enabledRestaurantIds, disabledRestaurantIds, fee, minOrder, defaultPrepMinutes, allowScheduled, pausedUntil |
 | `search` | enabled, enabledFilters[], enabledSorts[], suggestionsEnabled, recentSearchesSize, featuredRestaurantIds[] |
 | `ratings` | restaurantEnabled, driverEnabled, restaurantSubScores[], driverSubScores[], allowReport, autoHideAfterReports |
