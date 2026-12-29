@@ -5,6 +5,7 @@ import { getMessaging } from "firebase-admin/messaging";
 import { getAuth } from "firebase-admin/auth";
 import * as crypto from "crypto";
 import { isFinanceRole, isFullAdminRole, isSupportRole } from "./permissions";
+import { onSchedule } from "firebase-functions/v2/scheduler";
 
 initializeApp();
 const db = getFirestore();
@@ -2968,7 +2969,6 @@ export const respondToCourierInvite = onCall(
  * ✅ دالة مجدولة: تحويل الطلبات المعلقة إلى عامة بعد انتهاء الوقت
  * تعمل كل دقيقة للتحقق من الطلبات منتهية الصلاحية
  */
-import { onSchedule } from "firebase-functions/v2/scheduler";
 
 export const checkExpiredCourierInvites = onSchedule(
   { schedule: "every 1 minutes", region: "europe-west1", memory: "256MiB" },
