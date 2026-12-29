@@ -1,13 +1,37 @@
 import { onCall, HttpsError } from "firebase-functions/v2/https";
-import { initializeApp } from "firebase-admin/app";
+import { initializeApp, getApps } from "firebase-admin/app";
 import { getFirestore, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 import { getAuth } from "firebase-admin/auth";
 import * as crypto from "crypto";
 import { isFinanceRole, isFullAdminRole, isSupportRole } from "./permissions";
 import { onSchedule } from "firebase-functions/v2/scheduler";
+// ✅ منطق الميزات (نقاط/استلام/تقييمات/إكراميات) في وحدة منفصلة لتقليل حجم هذا الملف
+import {
+  loadFeatures as loadFeatureSettings,
+  awardOrderPointsTx,
+  redeemPointsTx,
+} from "./features";
 
-initializeApp();
+// ✅ إعادة تصدير دوال الميزات حتى تُنشر مع نفس نقطة الدخول
+export {
+  getRewardsOverview,
+  getRewardsAdminStats,
+  adjustUserPoints,
+  updateFeatureSettings,
+  getPublicFeatures,
+  expireRewardPoints,
+  confirmPickupOrder,
+  rateOrderDetailed,
+  reportRating,
+  moderateRating,
+  confirmTip,
+  getTipsStats,
+  sendOrderMessage,
+  markOrderChatRead,
+} from "./features";
+
+if (!getApps().length) initializeApp();
 const db = getFirestore();
 
 /**
@@ -54,6 +78,10 @@ interface PlaceOrderInput {
   customerLat?: number | null; customerLng?: number | null;
   referralCode?: string | null; // ✅ كود دعوة الشوفير
   scheduledFor?: number | null; // وقت التوصيل المطلوب (ms) — اختياري
+  // ✅ حقول اختيارية جديدة (توافق خلفي كامل: الغياب = توصيل بلا نقاط/إكرامية)
+  fulfillmentMode?: "delivery" | "pickup"; // استلام من المطعم
+  pointsToRedeem?: number;                 // نقاط يريد العميل استبدالها (يُتحقق منها هنا)
+  tipAmount?: number;                      // إكرامية نقدية للمندوب (تُحصَّل نقداً فقط)
 }
 
 // ✅ حد أقصى للكمية لمنع الطلبات غير المنطقية
@@ -533,18 +561,52 @@ export const placeOrder = onCall<PlaceOrderInput>(
     assertRateLimit(uid, "placeOrder", 8, 60_000);
 
     const { restaurantId, items, promoCode, idempotencyKey, zoneId, deliveryAddressDetails, orderNotes, referralCode, scheduledFor } = request.data || {};
+    // ✅ وضع التسليم: توصيل (افتراضي) أو استلام من المطعم. الغياب = توصيل
+    //    حتى تظل الطلبات والعملاء القدامى يعملون بلا أي تغيير.
+    const fulfillmentMode: "delivery" | "pickup" =
+      request.data?.fulfillmentMode === "pickup" ? "pickup" : "delivery";
+    const isPickup = fulfillmentMode === "pickup";
+    const featureCfg = await loadFeatureSettings();
+    if (isPickup) {
+      const pickupCfg = featureCfg.pickup;
+      if (!pickupCfg.enabled) {
+        throw new HttpsError("failed-precondition", "الاستلام من المطعم غير مفعّل حالياً");
+      }
+      if (pickupCfg.pausedUntil && Date.now() < pickupCfg.pausedUntil) {
+        throw new HttpsError("failed-precondition", "الاستلام من المطعم متوقف مؤقتاً — جرّب لاحقاً");
+      }
+    }
     if (typeof restaurantId !== "string" || !restaurantId
-        || typeof zoneId !== "string" || !zoneId
+        || (!isPickup && (typeof zoneId !== "string" || !zoneId))
         || !Array.isArray(items) || items.length === 0) {
       throw new HttpsError("invalid-argument", "بيانات الطلب غير مكتملة");
     }
     if (items.length > MAX_ITEMS_PER_ORDER) {
       throw new HttpsError("invalid-argument", `الحد الأقصى ${MAX_ITEMS_PER_ORDER} بنداً في الطلب`);
     }
-    if (typeof deliveryAddressDetails !== "string"
+    // ✅ عنوان التوصيل مطلوب للتوصيل فقط؛ طلب الاستلام لا يحتاج عنواناً
+    if (!isPickup && (typeof deliveryAddressDetails !== "string"
         || deliveryAddressDetails.trim().length < 3
-        || deliveryAddressDetails.length > MAX_TEXT) {
+        || deliveryAddressDetails.length > MAX_TEXT)) {
       throw new HttpsError("invalid-argument", "تفاصيل العنوان مطلوبة (3-500 حرف)");
+    }
+
+    // ✅ النقاط والإكرامية: قيم رقمية فقط ويُعاد التحقق من الرصيد داخل المعاملة
+    const requestedPoints = Math.floor(Number(request.data?.pointsToRedeem) || 0);
+    if (!Number.isFinite(requestedPoints) || requestedPoints < 0 || requestedPoints > 100_000) {
+      throw new HttpsError("invalid-argument", "عدد النقاط المطلوب غير صالح");
+    }
+    const requestedTip = round2(Math.max(0, Number(request.data?.tipAmount) || 0));
+    const tipsCfg = featureCfg.tips;
+    if (requestedTip > 0) {
+      if (!tipsCfg.enabled) throw new HttpsError("failed-precondition", "الإكراميات غير مفعّلة");
+      if (isPickup) throw new HttpsError("failed-precondition", "الإكرامية للمندوب في طلبات التوصيل فقط");
+      if (requestedTip > Math.max(0, Number(tipsCfg.maxAmount) || 0)) {
+        throw new HttpsError("invalid-argument", `أقصى إكرامية ${tipsCfg.maxAmount}`);
+      }
+      if (requestedTip < Math.max(0, Number(tipsCfg.minAmount) || 0)) {
+        throw new HttpsError("invalid-argument", `أدنى إكرامية ${tipsCfg.minAmount}`);
+      }
     }
     if (idempotencyKey !== undefined && idempotencyKey !== null
         && (typeof idempotencyKey !== "string" || idempotencyKey.length > 128)) {
@@ -626,9 +688,12 @@ export const placeOrder = onCall<PlaceOrderInput>(
           addons: (i.selectedAddons || []).map((a) => ({ id: a.id, price: a.price })),
         }))
         .sort((a, b) => (a.dishId === b.dishId ? a.quantity - b.quantity : a.dishId.localeCompare(b.dishId))),
-      deliveryAddressDetails: deliveryAddressDetails.trim(),
+      deliveryAddressDetails: (deliveryAddressDetails || "").trim(),
       orderNotes: (orderNotes || "").trim(),
       scheduledFor: scheduledMs ?? null,
+      fulfillmentMode,
+      pointsToRedeem: requestedPoints,
+      tipAmount: requestedTip,
     });
 
     const result = await db.runTransaction(async (t) => {
@@ -738,16 +803,29 @@ export const placeOrder = onCall<PlaceOrderInput>(
       }
       const restaurant = restaurantSnap.data()!;
 
-      const zoneRef = db.doc(`zones/${zoneId}`);
-      const zoneSnap = await t.get(zoneRef);
-      if (!zoneSnap.exists || zoneSnap.data()?.active !== true) throw new HttpsError("failed-precondition", "منطقة التوصيل غير متاحة");
-      const zone = zoneSnap.data()!;
+      // ✅ طلب الاستلام لا يحتاج منطقة توصيل إطلاقاً (لا منطقة/عنوان/مندوب)
+      let zone: Record<string, any> | null = null;
+      if (!isPickup) {
+        const zoneRef = db.doc(`zones/${zoneId}`);
+        const zoneSnap = await t.get(zoneRef);
+        if (!zoneSnap.exists || zoneSnap.data()?.active !== true) throw new HttpsError("failed-precondition", "منطقة التوصيل غير متاحة");
+        zone = zoneSnap.data()!;
 
-      // ✅ ربط اختياري بين المنطقة والمطاعم: إن ضُبطت restaurantIds على
-      //    المنطقة فلا يُقبل الطلب من مطعم خارجها. الحقل الغائب = كل المطاعم.
-      if (Array.isArray(zone.restaurantIds) && zone.restaurantIds.length > 0
-          && !zone.restaurantIds.includes(restaurantId)) {
-        throw new HttpsError("failed-precondition", "هذا المطعم لا يوصّل إلى المنطقة المختارة");
+        // ✅ ربط اختياري بين المنطقة والمطاعم: إن ضُبطت restaurantIds على
+        //    المنطقة فلا يُقبل الطلب من مطعم خارجها. الحقل الغائب = كل المطاعم.
+        if (Array.isArray(zone!.restaurantIds) && zone!.restaurantIds.length > 0
+            && !zone!.restaurantIds.includes(restaurantId)) {
+          throw new HttpsError("failed-precondition", "هذا المطعم لا يوصّل إلى المنطقة المختارة");
+        }
+      } else {
+        // ✅ أهلية المطعم للاستلام تُدار مركزياً من إعدادات الميزات
+        const pickupCfg = featureCfg.pickup;
+        if (pickupCfg.disabledRestaurantIds.includes(restaurantId)) {
+          throw new HttpsError("failed-precondition", "هذا المطعم لا يدعم الاستلام حالياً");
+        }
+        if (pickupCfg.enabledRestaurantIds.length > 0 && !pickupCfg.enabledRestaurantIds.includes(restaurantId)) {
+          throw new HttpsError("failed-precondition", "هذا المطعم لا يدعم الاستلام حالياً");
+        }
       }
 
       const dishIds = [...new Set(items.map((i) => i.dishId))];
@@ -838,24 +916,46 @@ export const placeOrder = onCall<PlaceOrderInput>(
           uid,
           subtotal,
           restaurantId,
-          zoneId,
+          zoneId: zoneId || "",
           isFirstOrder: priorOrderSnap.empty,
         });
         discount = promoResult.discount;
         validatedPromoCode = normalizedPromo;
       }
 
-      // ✅ رسم توصيل غير سالب + حد أدنى اختياري للمنطقة
-      const deliveryFee = Math.max(0, Number(zone.deliveryFee) || 0);
-      const minOrder = Math.max(0, Number(zone.minOrder) || 0);
+      // ✅ مُعرّف الطلب يُنشأ قبل حساب النقاط حتى يكون سجل الاستبدال idempotent
+      const orderRef = db.collection("orders").doc();
+      // ✅ الرسوم حسب وضع التسليم: توصيل (منطقة) أو استلام (رسم مركزي ثابت)
+      const deliveryFee = isPickup ? 0 : Math.max(0, Number(zone?.deliveryFee) || 0);
+      const pickupFee = isPickup ? Math.max(0, Number(featureCfg.pickup.fee) || 0) : 0;
+      const minOrder = isPickup
+        ? Math.max(0, Number(featureCfg.pickup.minOrder) || 0)
+        : Math.max(0, Number(zone?.minOrder) || 0);
       if (minOrder > 0 && subtotal < minOrder) {
         throw new HttpsError(
           "failed-precondition",
-          `الحد الأدنى للطلب في ${zone.name} هو ${minOrder}`,
+          isPickup
+            ? `الحد الأدنى لطلبات الاستلام هو ${minOrder}`
+            : `الحد الأدنى للطلب في ${zone?.name || "المنطقة"} هو ${minOrder}`,
         );
       }
-      const total = Math.max(0, subtotal - discount) + deliveryFee;
-      const orderRef = db.collection("orders").doc();
+
+      // ✅ خصم النقاط يُحسب ويُخصم من الرصيد داخل نفس المعاملة — لا يُقبل من العميل
+      const foodValueAfterPromo = Math.max(0, subtotal - discount);
+      let pointsUsed = 0;
+      let pointsDiscount = 0;
+      if (requestedPoints > 0 && foodValueAfterPromo > 0) {
+        const redeemed = await redeemPointsTx(t, {
+          userId: uid,
+          orderId: orderRef.id,
+          requested: requestedPoints,
+          foodValue: foodValueAfterPromo,
+          now: Timestamp.now(),
+        });
+        pointsUsed = redeemed.pointsUsed;
+        pointsDiscount = redeemed.discount;
+      }
+      const total = round2(Math.max(0, subtotal - discount - pointsDiscount) + deliveryFee + pickupFee);
       const now = Timestamp.now();
       const orderStatus = scheduledMs ? "Scheduled" : "Pending";
       const scheduledReleaseAt = scheduledMs
@@ -873,7 +973,25 @@ export const placeOrder = onCall<PlaceOrderInput>(
         promoCode: validatedPromoCode, status: orderStatus, createdAt: now, updatedAt: now,
         scheduledFor: scheduledMs ? scheduledMs : null,
         scheduledReleaseAt,
-        zoneName: zone.name || null,
+        // ✅ الحقول الجديدة: الوضع، رسم الاستلام، النقاط، الإكرامية
+        fulfillmentMode,
+        pickupFee,
+        pickupAddress: isPickup ? (restaurant.address || restaurant.name || null) : null,
+        pickupPhone: isPickup ? (restaurant.phone || null) : null,
+        pickupPrepMinutes: isPickup ? Math.max(5, Number(featureCfg.pickup.defaultPrepMinutes) || 20) : null,
+        pointsUsed,
+        pointsDiscount,
+        pointsAwarded: 0, // يُحدَّث عند التسليم/الاستلام فقط
+        tip: requestedTip > 0 ? {
+          declared: requestedTip,
+          confirmed: null,
+          status: "declared",
+          method: "CASH",
+          includeInRevenue: false, // ✅ لا تدخل إيراد المنصة ولا العمولة
+        } : null,
+        pipeline: isPickup ? "pickup" : "delivery",
+        courierId: null,
+        zoneName: zone?.name || null,
         paymentStatus: "unpaid", // ✅ لا يصبح مدفوعاً إلا بتحصيل فعلي عند التسليم
         statusHistory: [{ status: orderStatus, at: now, by: uid, role: "customer" }],
         // ✅ التسجيل الجديد بالبريد: الهاتف يُدخل يدوياً وقد يغيب أو يتأخر
@@ -881,12 +999,16 @@ export const placeOrder = onCall<PlaceOrderInput>(
         customerName: userData.displayName || userData.email || userData.phone || "زبون",
         customerPhone: userData.phone || "",
         etaMinutes: restaurant.etaMinutes || 25,
-        deliveryAddress: userData.address || deliveryAddressDetails, deliveryAddressDetails, zoneId, userId: uid,
+        deliveryAddress: isPickup
+          ? (restaurant.address || "استلام من المطعم")
+          : (userData.address || deliveryAddressDetails),
+        deliveryAddressDetails: isPickup ? "" : deliveryAddressDetails,
+        zoneId: isPickup ? null : zoneId, userId: uid,
         orderNotes: (typeof orderNotes === "string" ? orderNotes.trim() : "").slice(0, 500), // ✅ ملاحظات العميل (حتى 500 حرف)
         paymentMethod: "CASH", // ✅ ثابت: الدفع عند الاستلام فقط
         customerLat: isValidCoordinate(customerLat, customerLng) ? customerLat : null, // ✅ إحداثيات GPS
         customerLng: isValidCoordinate(customerLat, customerLng) ? customerLng : null, // ✅ إحداثيات GPS
-        preferredCourierId, // ✅ الشوفير المفضل عبر كود الدعوة
+        preferredCourierId: isPickup ? null : preferredCourierId, // ✅ الشوفير المفضل عبر كود الدعوة
         // ✅ الطلب المجدول لا يبدأ دعوة المندوب قبل تحريره للمطبخ
         // ✅ درجة مخاطر الطلب المجدول (لا تُغيّر السعر ولا تُلغي الطلب)
         riskScore: riskAssessment?.score ?? 0,
@@ -898,7 +1020,7 @@ export const placeOrder = onCall<PlaceOrderInput>(
 
       t.set(orderRef, newOrder);
       // ✅ لوحة عامة مُجرَّدة للطلب المخصص لمندوب مفضل (قبل أن يصبح Ready)
-      if (preferredCourierId && !scheduledMs) {
+      if (preferredCourierId && !scheduledMs && !isPickup) {
         t.set(
           db.doc(`orderBoard/${orderRef.id}`),
           orderBoardPayload(orderRef.id, newOrder, "Pending", false, preferredCourierId, now),
@@ -1281,6 +1403,9 @@ export const updateOrderStatus = onCall(
       // ✅ إسناد المندوب (Ready → Assigned): منع التزامن والطلبين، ونسخ
       //    بيانات التواصل للطلب. لا يعني أن المندوب استلم الطعام بعد.
       if (newStatus === "Assigned") {
+        if (orderData.fulfillmentMode === "pickup") {
+          throw new HttpsError("failed-precondition", "طلب الاستلام من المطعم لا يُسند إلى مندوب");
+        }
         let courierId: string;
         let courierData: Record<string, any> | undefined;
 
@@ -1411,6 +1536,13 @@ export const updateOrderStatus = onCall(
 
       // ✅ التسليم: إثبات + تحصيل + قيود مالية ذرية (لا ازدواج).
       if (newStatus === "Delivered") {
+        // ✅ طلب الاستلام يُغلق عبر confirmPickupOrder (زبون/إدارة) لا عبر مندوب
+        if (orderData.fulfillmentMode === "pickup") {
+          throw new HttpsError(
+            "failed-precondition",
+            "طلب الاستلام يُكمل من صفحة الطلب بعد استلامه من المطعم",
+          );
+        }
         const courierId = orderData.courierId;
         if (!courierId) {
           throw new HttpsError("failed-precondition", "لا يوجد سائق مرتبط بهذا الطلب");
@@ -1611,8 +1743,24 @@ export const updateOrderStatus = onCall(
         });
         t.delete(boardRef);
 
+        // ✅ منح نقاط الولاء بعد التسليم الفعلي فقط (idempotent بمستند earn_{orderId}).
+        //    فشل النقاط لا يُفشل التسليم المالي — يُسجَّل فقط للمتابعة.
+        let pointsAwarded = 0;
+        try {
+          const points = await awardOrderPointsTx(t, {
+            orderId,
+            order: { ...orderData, total: orderTotal, deliveryFee },
+            userId: orderData.userId,
+            now,
+          });
+          pointsAwarded = points.awarded;
+        } catch (e) {
+          console.error("[points] فشل منح نقاط الطلب:", e);
+        }
+
         return {
           ok: true,
+          pointsAwarded,
           notify: {
             userId: orderData.userId,
             event: "Delivered",
@@ -1653,8 +1801,8 @@ export const updateOrderStatus = onCall(
         if (newStatus === "Ready") {
           const preferredPending =
             orderData.courierInviteStatus === "pending" && orderData.preferredCourierId;
-          if (orderData.courierId) {
-            // مندوب معيَّن مسبقاً — لا حاجة لبطاقة عامة
+          if (orderData.courierId || orderData.fulfillmentMode === "pickup") {
+            // مندوب معيَّن مسبقاً أو طلب استلام — لا حاجة لبطاقة عامة
             t.delete(boardRef);
           } else {
             t.set(
@@ -1686,8 +1834,10 @@ export const updateOrderStatus = onCall(
             type: "order_preparing",
           },
           Ready: {
-            title: "طلبك جاهز 🛎️",
-            body: `طلبك من ${orderData.restaurantName} جاهز — بانتظار مندوب.`,
+            title: orderData.fulfillmentMode === "pickup" ? "طلبك جاهز للاستلام 🛍️" : "طلبك جاهز 🛎️",
+            body: orderData.fulfillmentMode === "pickup"
+              ? `طلبك من ${orderData.restaurantName} جاهز — توجّه لاستلامه من المطعم.`
+              : `طلبك من ${orderData.restaurantName} جاهز — بانتظار مندوب.`,
             type: "order_ready",
           },
           Rejected: {
@@ -1742,6 +1892,13 @@ export const updateOrderStatus = onCall(
       await finalizePromoRedemption(orderId, "released");
     } else if (newStatus === "Delivered") {
       await finalizePromoRedemption(orderId, "consumed");
+      // ✅ تثبيت عدد النقاط الممنوحة على مستند الطلب (بعد نجاح المعاملة)
+      const awarded = (result as { pointsAwarded?: number })?.pointsAwarded;
+      if (awarded && awarded > 0) {
+        await db.doc(`orders/${orderId}`)
+          .set({ pointsAwarded: awarded }, { merge: true })
+          .catch((e) => console.warn("[points] تعذّر تثبيت النقاط على الطلب:", e));
+      }
     }
 
     if (result.notify) {
@@ -3235,6 +3392,39 @@ export const getRestaurantRatings = onCall<{ restaurantId: string }>(
       .limit(20)
       .get();
 
+    // ✅ ملخص التقييمات (متوسط + توزيع النجوم + متوسطات البنود الفرعية)
+    //    يُحسب من آخر 500 تقييم غير مخفي — بلا أي بيانات شخصية.
+    const bulk = await db.collection("ratings")
+      .where("restaurantId", "==", restaurantId)
+      .orderBy("createdAt", "desc")
+      .limit(500)
+      .get();
+    const visible = bulk.docs.map((d) => d.data()).filter((r) => r.hidden !== true);
+    const distribution: Record<string, number> = { "1": 0, "2": 0, "3": 0, "4": 0, "5": 0 };
+    const scoreSums: Record<string, { sum: number; count: number }> = {};
+    let starSum = 0;
+    for (const r of visible) {
+      const stars = Math.round(Number(r.stars) || 0);
+      if (stars >= 1 && stars <= 5) distribution[String(stars)] += 1;
+      starSum += Number(r.stars) || 0;
+      const scores = (r.scores || {}) as Record<string, number>;
+      for (const [key, value] of Object.entries(scores)) {
+        const v = Number(value) || 0;
+        if (v < 1 || v > 5) continue;
+        scoreSums[key] = scoreSums[key] || { sum: 0, count: 0 };
+        scoreSums[key].sum += v;
+        scoreSums[key].count += 1;
+      }
+    }
+    const summary = {
+      average: visible.length > 0 ? Math.round((starSum / visible.length) * 10) / 10 : 0,
+      count: visible.length,
+      distribution,
+      subScores: Object.fromEntries(
+        Object.entries(scoreSums).map(([k, v]) => [k, Math.round((v.sum / v.count) * 10) / 10]),
+      ),
+    };
+
     // أسماء أصحاب التقييمات — قراءة متعددة بدفعة واحدة (بدون مصفوفة)
     const userIds = [...new Set(snap.docs.map((d) => d.data().userId).filter(Boolean))];
     const users = new Map<string, string>();
@@ -3252,18 +3442,21 @@ export const getRestaurantRatings = onCall<{ restaurantId: string }>(
       });
     }
 
-    const ratings = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        id: d.id,
-        stars: data.stars,
-        comment: data.comment || "",
-        createdAt: data.createdAt?.toMillis?.() || data.createdAt,
-        customerName: users.get(data.userId) || "عميل",
-      };
-    });
+    const ratings = snap.docs
+      .filter((d) => d.data().hidden !== true)
+      .map((d) => {
+        const data = d.data();
+        return {
+          id: d.id,
+          stars: data.stars,
+          comment: data.comment || "",
+          scores: data.scores || {},
+          createdAt: data.createdAt?.toMillis?.() || data.createdAt,
+          customerName: users.get(data.userId) || "عميل",
+        };
+      });
 
-    return { ok: true, ratings };
+    return { ok: true, ratings, summary };
   }
 );
 

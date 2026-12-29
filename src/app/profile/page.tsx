@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  Sparkles,
   ChevronRight,
   Package,
   Shield,
@@ -26,8 +27,10 @@ import { SUPPORT_WHATSAPP, whatsappUrl } from "@/lib/contact";
 import { AddressBook } from "@/components/profile/AddressBook";
 import { FavoritesSection } from "@/components/profile/FavoritesSection";
 import { canAccessAdminPanel } from "@/lib/roles";
+import { useFeatures } from "@/lib/features";
 
 export default function ProfilePage() {
+  const { features } = useFeatures();
   const router = useRouter();
   const {
     user,
@@ -347,6 +350,25 @@ export default function ProfilePage() {
         </span>
         <ChevronRight className="size-5 text-foreground-muted" />
       </Link>
+
+      {/* ✅ نقاط الولاء — يظهر الرابط فقط إذا كانت الميزة مفعّلة */}
+      {features.rewards.enabled && (
+        <Link
+          href="/rewards"
+          className="glass no-select mb-5 flex items-center gap-3 rounded-2xl p-4"
+        >
+          <span className="flex size-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
+            <Sparkles className="size-5" />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-bold">{features.rewards.programName}</span>
+            <span className="block text-xs text-foreground-muted">
+              رصيدك وسجل النقاط ومكافآتك
+            </span>
+          </span>
+          <ChevronRight className="size-5 text-foreground-muted" />
+        </Link>
+      )}
 
       {canAccessAdminPanel(user?.role) && (
         <button

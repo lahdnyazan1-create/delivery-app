@@ -81,6 +81,14 @@ export interface Restaurant {
   tagline?: string;
   promoTag?: string | null;
   address?: string;
+  /** ✅ هاتف المطعم للاستلام — يُنسخ إلى الطلب عند اختيار وضع الاستلام */
+  phone?: string | null;
+  /** ✅ تفعيل الاستلام من هذا المطعم تحديداً (استثناء لكل مطعم) */
+  pickupEnabled?: boolean;
+  /** ✅ كلمات مفتاحية للبحث (مأكولات/ميزات) */
+  keywords?: string[];
+  /** ✅ مستوى السعر التقريبي 1-3 للفلترة (اختياري، لا يُخترع تلقائياً) */
+  priceLevel?: 1 | 2 | 3;
   active: boolean;
   /** ✅ ظاهر للزبائن لكنه أوقف استقبال الطلبات مؤقتاً */
   acceptingOrders?: boolean;
@@ -116,6 +124,8 @@ export interface Dish {
   isHot?: boolean;
   gradient?: string;
   addons?: DishAddon[];
+  /** ✅ كلمات مفتاحية للبحث (يضيفها المطعم/الإدارة) — تحسّن نتائج البحث */
+  keywords?: string[];
   createdAt?: number;
   updatedAt?: number;
 }
@@ -345,6 +355,35 @@ export interface Order {
   /** ✅ عدد مرات تعديل الطلب بعد إنشائه (editOrder) */
   editCount?: number;
   ratingStars?: number | null;
+
+  // ===== ✅ ميزات 2025: الاستلام من المطعم + نقاط الولاء + الإكرامية =====
+  /** وضع التسليم — الغياب يعني توصيل (توافق كامل للطلبات القديمة) */
+  fulfillmentMode?: "delivery" | "pickup";
+  /** رسم الاستلام من المطعم (0 افتراضياً) */
+  pickupFee?: number;
+  pickupAddress?: string | null;
+  pickupPhone?: string | null;
+  pickupPrepMinutes?: number | null;
+  /** تأكيد العميل استلام الطلب من المطعم */
+  pickupProof?: {
+    confirmedBy: string;
+    confirmedByRole: "customer" | "admin";
+    confirmedAt: number | { toMillis: () => number };
+  };
+  /** نقاط استُبدلت في هذا الطلب (تُخصم من الرصيد داخل المعاملة) */
+  pointsUsed?: number;
+  pointsDiscount?: number;
+  /** نقاط ممنوحة عند اكتمال الطلب */
+  pointsAwarded?: number;
+  /** إكرامية نقدية للمندوب — لا تدخل إيراد المنصة ولا العمولة */
+  tip?: {
+    declared: number;
+    confirmed: number | null;
+    status: "declared" | "confirmed" | "cancelled" | "disputed";
+    method?: "CASH";
+    includeInRevenue: false;
+  } | null;
+  driverRatedAt?: number | null;
 }
 
 /** ✅ تقييم فعلي من عميل على طلب مُسلَّم — معرّف المستند = معرّف الطلب (تقييم واحد لكل طلب) */
@@ -356,6 +395,78 @@ export interface Rating {
   stars: number;
   comment?: string;
   createdAt: number;
+  /** ✅ تقييم المطعم: بند فرعي 1-5 (جودة الطعام/الدقة/التغليف) */
+  targetType?: "restaurant" | "driver";
+  scores?: Record<string, number>;
+  courierId?: string | null;
+  hidden?: boolean;
+  reports?: number;
+  moderatedBy?: string;
+  moderatedAt?: number;
+  moderationReason?: string;
+}
+
+/** ✅ تقييم المندوب — مجموعة منفصلة (driverRatings) بمعرّف = معرّف الطلب */
+export interface DriverRating {
+  id: string;
+  orderId: string;
+  courierId: string;
+  userId: string;
+  stars: number;
+  scores?: Record<string, number>;
+  comment?: string;
+  hidden?: boolean;
+  reports?: number;
+  createdAt: number;
+}
+
+/** ✅ ملخص تقييمات المطعم (منتجات getRestaurantRatings) */
+export interface RatingSummary {
+  average: number;
+  count: number;
+  distribution: Record<string, number>;
+  subScores: Record<string, number>;
+}
+
+// ===== ✅ مكافآت الولاء =====
+export type PointsMovementType =
+  | "EARN" | "REDEEM" | "REFUND" | "EXPIRE" | "ADJUSTMENT" | "REVERSAL" | "BONUS";
+
+export interface PointsLedgerEntry {
+  id: string;
+  userId: string;
+  orderId?: string | null;
+  type: PointsMovementType;
+  points: number;
+  discount?: number;
+  balanceBefore?: number;
+  balanceAfter?: number;
+  reason?: string;
+  expiresAt?: number | { toMillis: () => number } | null;
+  expired?: boolean;
+  createdAt: number | { toMillis: () => number };
+}
+
+/** ✅ رصيد المكافآت — يُكتب خادمياً فقط */
+export interface RewardAccount {
+  userId: string;
+  pointsBalance: number;
+  lifetimeEarned?: number;
+  lifetimeRedeemed?: number;
+  updatedAt?: number;
+}
+
+/** ✅ إكرامية نقدية — مستند tips/{orderId} */
+export interface CashTip {
+  orderId: string;
+  courierId: string | null;
+  userId: string | null;
+  declaredAmount: number;
+  status: "declared" | "confirmed" | "cancelled" | "disputed";
+  confirmedAmount?: number | null;
+  confirmedAt?: number | { toMillis: () => number } | null;
+  confirmedBy?: string;
+  createdAt: number | { toMillis: () => number };
 }
 
 export interface PromoCode {
@@ -455,6 +566,84 @@ export interface PlatformSettings {
   maintenanceMode?: boolean;
   maintenanceMessage?: string;
   allowNewOrders?: boolean;
+  updatedAt?: number;
+  updatedBy?: string;
+}
+
+/**
+ * ✅ إعدادات الميزات القابلة للتحكم (platformSettings/features)
+ * نسخة الأنواع للواجهة — مصدر الحقيقة على الخادم في functions/src/features.ts
+ */
+export interface FeatureSettingsDoc {
+  version?: number;
+  rewards?: {
+    enabled?: boolean;
+    programName?: string;
+    programDescription?: string;
+    pointsPerCurrency?: number;
+    minOrderForPoints?: number;
+    firstOrderBonus?: number;
+    streakCount?: number;
+    streakBonus?: number;
+    referralBonus?: number;
+    campaignStart?: number | null;
+    campaignEnd?: number | null;
+    pointsExpiryDays?: number;
+    minRedeemPoints?: number;
+    pointValue?: number;
+    maxRedeemPointsPerOrder?: number;
+    maxRedeemPercentOfOrder?: number;
+    eligibleRestaurantIds?: string[];
+    excludedRestaurantIds?: string[];
+    eligibleOrderTypes?: "delivery" | "pickup" | "both";
+    allowPickupEarn?: boolean;
+    allowCouponEarn?: boolean;
+    allowStackWithPromos?: boolean;
+    campaigns?: Array<{
+      id: string;
+      name: string;
+      multiplier: number;
+      startAt: number | null;
+      endAt: number | null;
+      restaurantIds: string[];
+      enabled: boolean;
+    }>;
+  };
+  pickup?: {
+    enabled?: boolean;
+    enabledRestaurantIds?: string[];
+    disabledRestaurantIds?: string[];
+    fee?: number;
+    minOrder?: number;
+    defaultPrepMinutes?: number;
+    allowScheduled?: boolean;
+    pausedUntil?: number | null;
+  };
+  search?: {
+    enabled?: boolean;
+    enabledFilters?: string[];
+    enabledSorts?: string[];
+    suggestionsEnabled?: boolean;
+    recentSearchesSize?: number;
+    featuredRestaurantIds?: string[];
+  };
+  ratings?: {
+    restaurantEnabled?: boolean;
+    driverEnabled?: boolean;
+    restaurantSubScores?: string[];
+    driverSubScores?: string[];
+    allowReport?: boolean;
+    autoHideAfterReports?: number;
+  };
+  tips?: {
+    enabled?: boolean;
+    suggestedAmounts?: number[];
+    allowCustom?: boolean;
+    minAmount?: number;
+    maxAmount?: number;
+    timing?: "checkout" | "after_delivery";
+  };
+  chat?: { enabled?: boolean };
   updatedAt?: number;
   updatedBy?: string;
 }
