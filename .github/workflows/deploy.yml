@@ -200,10 +200,17 @@ jobs:
               | sed 's/^/::error title=الدوال المتأثرة::/'
             grep -iE 'error|✖|denied|not found|precondition|blaze|billing|quota|build failed' "$CLEAN" | head -6 \
               | sed 's/^/::error title=سبب::/'
-            # ✅ تشخيص أعمق: سياق الفشل الكامل + آخر السطور (تظهر كتعليقات على التشغيل)
-            sed -n '/had errors with the following functions/,+30p' "$CLEAN" | tail -18 \
-              | sed 's/^/::error title=سياق الفشل::/'
-            tail -25 "$CLEAN" | sed 's/^/::error title=نهاية السجل::/'
+            # ✅ ملخّص الفشل داخل GITHUB_STEP_SUMMARY — يُقرأ عبر API بلا تنزيل سجلات
+            {
+              echo "## فشل النشر"
+              echo '```'
+              sed -n '/had errors with the following functions/,+40p' "$CLEAN" | head -45
+              echo '```'
+              echo "### آخر 40 سطراً"
+              echo '```'
+              tail -40 "$CLEAN"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY" 
             exit $STATUS
           fi
           echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
