@@ -35,6 +35,11 @@ on:
         type: string
         required: false
         default: ''
+      functions_delete:
+        description: 'دوال تُحذف قبل النشر ثم تُعاد إنشاؤها (مفصولة بفواصل)'
+        type: string
+        required: false
+        default: ''
 
   push:
     tags:
@@ -180,6 +185,18 @@ jobs:
             settleRestaurantPayable replySupportTicket \
             --region europe-west1 --project "$FIREBASE_PROJECT" --force --non-interactive 2>&1 | tail -6
           echo "delete-exit=${PIPESTATUS[0]} (سيُعاد إنشاءهما في خطوة النشر التالية)"
+
+      - name: حذف دوال محددة قبل إعادة إنشائها (عند طلب ذلك)
+        if: ${{ github.event.inputs.functions_delete != '' }}
+        env:
+          DELETE_LIST: ${{ github.event.inputs.functions_delete }}
+        run: |
+          set +e
+          for FN in $(echo "$DELETE_LIST" | tr ',' ' '); do
+            echo "::notice title=حذف دالة::$FN"
+            npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} functions:delete "$FN" \
+              --region europe-west1 --project "$FIREBASE_PROJECT" --force --non-interactive 2>&1 | tail -4
+          done
 
       - name: فحص المصادقة على Firebase
         run: |
