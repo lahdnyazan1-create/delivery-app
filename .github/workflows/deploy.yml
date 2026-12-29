@@ -133,12 +133,46 @@ jobs:
             *) echo "::error::هدف غير معروف"; exit 1 ;;
           esac
 
+      - name: فحص المصادقة على Firebase
+        run: |
+          set +e
+          npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} projects:list \
+            --non-interactive --json > "$RUNNER_TEMP/projects.json" 2> "$RUNNER_TEMP/auth.err"
+          STATUS=$?
+          if [ $STATUS -ne 0 ]; then
+            emit() { sed 's/%/%25/g; s/\r//g' "$1" | grep -iE 'error|permission|denied|authentic|403|not found' | head -5 | sed 's/^/::error title=فشل المصادقة::/'; }
+            emit "$RUNNER_TEMP/auth.err"
+            head -3 "$RUNNER_TEMP/auth.err" | sed 's/^/::error title=تفاصيل::/'
+            exit $STATUS
+          fi
+          python3 - "$RUNNER_TEMP/projects.json" <<'PY'
+          import json, sys
+          try:
+              data = json.load(open(sys.argv[1], encoding="utf-8"))
+          except Exception:
+              print("ℹ️ تعذّر تحليل مخرجات projects:list")
+              raise SystemExit(0)
+          rows = data.get("result", data) if isinstance(data, dict) else data
+          ids = [r.get("projectId") for r in rows if isinstance(r, dict)]
+          print(f"✅ المصادقة تعمل — المشاريع المتاحة ({len(ids)}): {', '.join(ids[:10])}")
+          PY
+
       - name: Firebase deploy
         run: |
+          set +e
+          set -o pipefail
+          LOG="$RUNNER_TEMP/deploy.log"
           npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} deploy \
             --project "$FIREBASE_PROJECT" \
             --only "${{ steps.targets.outputs.only }}" \
-            --non-interactive
+            --non-interactive 2>&1 | tee "$LOG"
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            echo "::error title=فشل النشر::exit $STATUS — آخر سطور الخطأ:"
+            grep -iE 'error|permission|denied|403|failed|enable|billing|unauthor' "$LOG" \
+              | sed 's/%/%25/g; s/\r//g' | head -6 | sed 's/^/::error::/'
+            exit $STATUS
+          fi
 
       - name: حذف ملف المفتاح المؤقت
         if: always()
