@@ -90,6 +90,13 @@ Thumbs.db
 # Secrets / keys
 serviceAccountKey.json
 *.private-key.json
+*firebase-adminsdk*.json
+*-adminsdk-*.json
+service-account*.json
+firebase-deployer-key.json
+zest-delivery-*firebase-adminsdk*.json
+.secrets/
+*.pem
 
 # Functions
 functions/node_modules/project_context_report.txt

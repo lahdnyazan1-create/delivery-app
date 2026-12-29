@@ -1,0 +1,222 @@
+name: Deploy to Firebase
+
+# المفتاح يُقرأ من سر GitHub Actions. الأسرار البيئية (Environment secrets)
+# لا تظهر إلا للوظائف العاملة داخل تلك البيئة، لذا تُحدَّد البيئة عبر:
+#   - إدخال يدوي عند workflow_dispatch، أو
+#   - اسم الوسم: *-env-key2  → بيئة KEY2 | *-env-prod → Production | غير ذلك → Key
+# الهدف كذلك من الوسم: *-rules | *-frules | *-functions | *-hosting | غير ذلك → all
+# لا يُخزَّن المفتاح في المستودع مطلقًا (المستودع عام).
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'ماذا تريد أن تنشر؟'
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - rules
+          - functions
+          - hosting
+      environment:
+        description: 'بيئة GitHub التي تحوي السر'
+        type: choice
+        required: true
+        default: Key
+        options:
+          - Key
+          - KEY2
+          - Production
+          - Preview
+
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firebase-deploy
+  cancel-in-progress: false
+
+env:
+  FIREBASE_PROJECT: zest-delivery-97e51
+  FIREBASE_TOOLS_VERSION: '13'
+
+jobs:
+  deploy:
+    name: Firebase deploy (${{ github.event.inputs.target || 'all' }} @ ${{ github.event.inputs.environment || 'auto' }})
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ github.event.inputs.environment || (contains(github.ref_name, '-env-key2') && 'KEY2') || (contains(github.ref_name, '-env-prod') && 'Production') || 'Key' }}
+      url: https://zest-delivery-97e51.web.app
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: functions/package-lock.json
+
+      - name: تحديد الهدف
+        id: targets
+        run: |
+          TARGET="${{ github.event.inputs.target || '' }}"
+          if [ -z "$TARGET" ]; then
+            case "${GITHUB_REF_NAME:-}" in
+              *-frules*)    TARGET=frules ;;
+              *-rules*)     TARGET=rules ;;
+              *-functions*) TARGET=functions ;;
+              *-hosting*)   TARGET=hosting ;;
+              *-indexes*)   TARGET=indexes ;;
+              *)            TARGET=all ;;
+            esac
+          fi
+          case "$TARGET" in
+            all)       ONLY="firestore:rules,firestore:indexes,storage,functions,hosting" ;;
+            rules)     ONLY="firestore:rules,firestore:indexes,storage" ;;
+            frules)    ONLY="firestore:rules,firestore:indexes" ;;
+            indexes)   ONLY="firestore:indexes" ;;
+            functions) ONLY="functions" ;;
+            hosting)   ONLY="hosting" ;;
+            *) echo "::error::هدف غير معروف"; exit 1 ;;
+          esac
+          echo "::notice title=الهدف::target = $TARGET — only = $ONLY"
+          echo "target=$TARGET" >> "$GITHUB_OUTPUT"
+          echo "only=$ONLY" >> "$GITHUB_OUTPUT"
+
+      - name: تحضير مفتاح الاعتماد (تشخيص أطوال القيم فقط)
+        id: creds
+        env:
+          C_KEY2: ${{ secrets.KEY2 }}
+          C_KEY_2: ${{ secrets.KEY_2 }}
+          C_KEY_FI: ${{ secrets.KEY_FI }}
+          C_FSA: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          C_SA: ${{ secrets.SERVICE_ACCOUNT }}
+          C_SAK: ${{ secrets.SERVICE_ACCOUNT_KEY }}
+          C_FSAK: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_KEY }}
+          C_GOOGLE: ${{ secrets.GOOGLE_CREDENTIALS }}
+          C_FIREBASE_KEY: ${{ secrets.FIREBASE_KEY }}
+          V_KEY2: ${{ vars.KEY2 }}
+          V_KEY_FI: ${{ vars.KEY_FI }}
+        run: |
+          set -u
+          SA_JSON=""
+          PICKED="(لا شيء)"
+          DIAG=""
+          for NAME in C_KEY2 C_KEY_2 C_KEY_FI C_FSA C_SA C_SAK C_FSAK C_GOOGLE C_FIREBASE_KEY V_KEY2 V_KEY_FI; do
+            VAL="${!NAME}"
+            DIAG="$DIAG $NAME=${#VAL}"
+            if [ -z "$SA_JSON" ] && [ -n "$VAL" ]; then SA_JSON="$VAL"; PICKED="$NAME"; fi
+          done
+          echo "::notice title=تشخيص الأسرار (أطوال فقط)::$DIAG"
+          echo "::notice title=المفتاح المختار::$PICKED"
+
+          if [ -z "$SA_JSON" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "::error title=لم يصل أي مفتاح::القيم كلها فارغة في هذه البيئة. الأسرار البيئية لا تظهر خارج بيئتها — تأكد أن السر مضاف داخل البيئة التي يعمل فيها هذا التشغيل."
+            exit 1
+          fi
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+          printf '%s' "$SA_JSON" > "$RUNNER_TEMP/sa.json"
+          python3 - "$RUNNER_TEMP/sa.json" "$FIREBASE_PROJECT" <<'PY'
+          import json, sys
+          path, expected = sys.argv[1], sys.argv[2]
+          try:
+              data = json.load(open(path, encoding="utf-8"))
+          except json.JSONDecodeError as exc:
+              sys.exit(f"::error title=السر ليس JSON::تعذّر تحليل السر: {exc}")
+          if data.get("type") != "service_account":
+              sys.exit(f"::error title=نوع خاطئ::type = {data.get('type')}")
+          if data.get("project_id") != expected:
+              sys.exit(f"::error title=مشروع مختلف::project_id = {data.get('project_id')} بدل {expected}")
+          key = data.get("private_key", "")
+          if "\\n" in key and "\n" not in key:
+              data["private_key"] = key.replace("\\n", "\n")
+              json.dump(data, open(path, "w", encoding="utf-8"))
+          if "BEGIN PRIVATE KEY" not in data["private_key"]:
+              sys.exit("::error title=مفتاح خاص غير صالح::private_key لا يحتوي على BEGIN PRIVATE KEY")
+          print(f"client_email={data['client_email']}")
+          PY
+
+          EMAIL=$(python3 -c "import json;print(json.load(open('$RUNNER_TEMP/sa.json'))['client_email'])")
+          echo "::notice title=حساب النشر::$EMAIL"
+          echo "DEPLOYER_EMAIL=$EMAIL" >> "$GITHUB_ENV"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/sa.json" >> "$GITHUB_ENV"
+          echo "GCLOUD_PROJECT=$FIREBASE_PROJECT" >> "$GITHUB_ENV"
+          echo "CLOUDSDK_CORE_PROJECT=$FIREBASE_PROJECT" >> "$GITHUB_ENV"
+
+      - name: تثبيت اعتماديات Cloud Functions
+        if: ${{ contains(steps.targets.outputs.only, 'functions') }}
+        run: npm ci --prefix functions
+
+      - name: إعادة إنشاء الدوال العالقة (عند طلب ذلك بالوسم)
+        if: ${{ contains(github.ref_name, '-recreate') }}
+        run: |
+          set +e
+          echo "::notice title=إعادة إنشاء::حذف settleRestaurantPayable و replySupportTicket لإنهاء حالة Precondition failed"
+          npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} functions:delete \
+            settleRestaurantPayable replySupportTicket \
+            --region europe-west1 --project "$FIREBASE_PROJECT" --force --non-interactive 2>&1 | tail -6
+          echo "delete-exit=${PIPESTATUS[0]} (سيُعاد إنشاءهما في خطوة النشر التالية)"
+
+      - name: فحص المصادقة على Firebase
+        run: |
+          set +e
+          npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} projects:list \
+            --non-interactive --json > "$RUNNER_TEMP/projects.json" 2> "$RUNNER_TEMP/auth.err"
+          STATUS=$?
+          if [ $STATUS -ne 0 ]; then
+            echo "::error title=فشل المصادقة::exit $STATUS"
+            grep -iE 'error|permission|denied|authentic|403|not found' "$RUNNER_TEMP/auth.err" \
+              | sed 's/%/%25/g; s/\r//g' | head -5 | sed 's/^/::error::/'
+            exit $STATUS
+          fi
+          echo "::notice title=المصادقة::✅ projects:list نجح"
+
+      - name: Firebase deploy
+        run: |
+          set +e
+          set -o pipefail
+          LOG="$RUNNER_TEMP/deploy.log"
+          npx --yes firebase-tools@${{ env.FIREBASE_TOOLS_VERSION }} deploy \
+            --project "$FIREBASE_PROJECT" \
+            --only "${{ steps.targets.outputs.only }}" \
+            --non-interactive 2>&1 | tee "$LOG"
+          STATUS=${PIPESTATUS[0]}
+          if [ $STATUS -ne 0 ]; then
+            echo "::error title=فشل النشر::exit $STATUS"
+            CLEAN=$(mktemp)
+            sed 's/\r//g; s/\x1b\[[0-9;]*m//g; s/%/%25/g' "$LOG" > "$CLEAN"
+            sed -n '/had errors with the following functions/,$p' "$CLEAN" | sed '1d' | head -8 \
+              | sed 's/^/::error title=الدوال المتأثرة::/'
+            grep -iE 'error|✖|denied|not found|precondition|blaze|billing' "$CLEAN" | head -4 \
+              | sed 's/^/::error title=سبب::/'
+            exit $STATUS
+          fi
+          echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
+
+      - name: رفع سجل النشر عند الفشل
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-log
+          path: ${{ runner.temp }}/deploy.log
+          if-no-files-found: ignore
+          retention-days: 1
+
+      - name: حذف ملف المفتاح المؤقت
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/sa.json"
+          if [ -n "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ -f "$GOOGLE_APPLICATION_CREDENTIALS" ]; then
+            rm -f "$GOOGLE_APPLICATION_CREDENTIALS"
+          fi

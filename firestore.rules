@@ -72,7 +72,7 @@ service cloud.firestore {
         && request.resource.data.get('favoriteDishes', []) is list
         && request.resource.data.get('favoriteDishes', []).size() <= 200
         && request.resource.data.get('fcmTokens', []) is list
-        && request.resource.data.get('fcmTokens', []).size() <= 20));
+        && request.resource.data.get('fcmTokens', []).size() <= 20);
 
       allow delete: if isAdmin();
 

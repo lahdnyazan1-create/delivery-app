@@ -12,6 +12,18 @@ fi
 
 echo "✅ Firebase CLI موجود"
 
+# ✅ إن وُجد مفتاح خدمة مثبّت محليًا، استخدمه تلقائيًا بدل firebase login
+DEPLOY_KEY="${XDG_CONFIG_HOME:-$HOME/.config}/zest-delivery/firebase-deploy-key.json"
+if [ -f "$DEPLOY_KEY" ] && [ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ]; then
+    export GOOGLE_APPLICATION_CREDENTIALS="$DEPLOY_KEY"
+    echo "🔑 استخدام مفتاح الخدمة: $DEPLOY_KEY"
+fi
+if [ -z "${GOOGLE_APPLICATION_CREDENTIALS:-}" ] && [ ! -f "${HOME}/.config/configstore/firebase-tools.json" ]; then
+    echo "⚠️  لا يوجد مفتاح خدمة ولا جلسة firebase login."
+    echo "   إما: firebase login"
+    echo "   أو : scripts/setup-deploy-key.sh install /path/to/service-account.json"
+fi
+
 echo ""
 echo "📋 حالة الملفات قبل النشر:"
 echo "--------------------------"
