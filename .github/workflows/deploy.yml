@@ -184,8 +184,12 @@ jobs:
           STATUS=${PIPESTATUS[0]}
           if [ $STATUS -ne 0 ]; then
             echo "::error title=فشل النشر::exit $STATUS"
-            grep -iE 'error|✖|unable|denied|not found|invalid|blaze|billing|plan' "$LOG" \
-              | sed 's/%/%25/g; s/\r//g' | sed 's/\x1b\[[0-9;]*m//g' | head -6 | sed 's/^/::error title=سبب::/'
+            CLEAN=$(mktemp)
+            sed 's/\r//g; s/\x1b\[[0-9;]*m//g; s/%/%25/g' "$LOG" > "$CLEAN"
+            sed -n '/had errors with the following functions/,$p' "$CLEAN" | sed '1d' | head -8 \
+              | sed 's/^/::error title=الدوال المتأثرة::/'
+            grep -iE 'error|✖|denied|not found|precondition|blaze|billing' "$CLEAN" | head -4 \
+              | sed 's/^/::error title=سبب::/'
             exit $STATUS
           fi
           echo "::notice title=النشر::🎉 نجح النشر (${{ steps.targets.outputs.target }})"
