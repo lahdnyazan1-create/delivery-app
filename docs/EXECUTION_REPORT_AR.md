@@ -174,6 +174,6 @@ src/components/restaurant/RestaurantRatings.tsx · src/components/profile/OrderH
 | البند | القيمة |
 | --- | --- |
 | الفرع | `arena/17ccacd5-delivery-app` (من `02fa9def`) |
-| الكوميتات | `feat(A)` → `feat(B)` → `feat(C)` → `feat(D)` → `feat(F)` |
+| الكوميتات | `feat(A)` → `feat(B)` → `feat(C)` → `feat(D)` → `feat(F)` → `docs` (آخر كوميت) |
 | الحالة | `pr_open` — لم يُدمج ولم يُنشر |
 | حالة الشجرة | نظيفة بعد الكوميتات |
