@@ -1,6 +1,7 @@
 name: Deploy to Firebase
 
-# النشر يستخدم مفتاح حساب خدمة محفوظ كسر GitHub Actions باسم FIREBASE_SERVICE_ACCOUNT.
+# النشر يستخدم مفتاح حساب خدمة محفوظ كسر GitHub Actions باسم KEY_FI
+# (ويقبل أيضًا FIREBASE_SERVICE_ACCOUNT أو متغير Actions بالاسم نفسه).
 # لا يُخزَّن المفتاح في المستودع مطلقًا (المستودع عام).
 
 on:
@@ -51,10 +52,10 @@ jobs:
 
       - name: التأكد من وجود سر المفتاح وصحته
         env:
-          SA_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SA_JSON: ${{ secrets.KEY_FI || secrets.FIREBASE_SERVICE_ACCOUNT || vars.KEY_FI }}
         run: |
           if [ -z "$SA_JSON" ]; then
-            echo "::error title=سر مفقود::أضف السر FIREBASE_SERVICE_ACCOUNT في Settings → Secrets and variables → Actions (محتوى ملف JSON كاملًا)."
+            echo "::error title=سر مفقود::أضف السر KEY_FI في Settings → Secrets and variables → Actions (محتوى ملف JSON كاملًا)."
             exit 1
           fi
           printf '%s' "$SA_JSON" > "$RUNNER_TEMP/sa.json"
@@ -71,7 +72,7 @@ jobs:
       - name: مصادقة Google
         uses: google-github-actions/auth@v2
         with:
-          credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          credentials_json: ${{ secrets.KEY_FI || secrets.FIREBASE_SERVICE_ACCOUNT || vars.KEY_FI }}
           project_id: ${{ env.FIREBASE_PROJECT }}
 
       - name: تثبيت اعتماديات Cloud Functions

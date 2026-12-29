@@ -23,7 +23,7 @@ PROJECT="zest-delivery-97e51"
 KEY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zest-delivery"
 KEY_PATH="$KEY_DIR/firebase-deploy-key.json"
 REPO="${GITHUB_REPO:-lahdnyazan1-create/delivery-app}"
-SECRET_NAME="FIREBASE_SERVICE_ACCOUNT"
+SECRET_NAME="${FIREBASE_SECRET_NAME:-KEY_FI}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 

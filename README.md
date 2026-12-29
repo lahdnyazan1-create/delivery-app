@@ -52,7 +52,7 @@ firebase deploy --only functions
 eval "$(./scripts/setup-deploy-key.sh env)"
 ```
 
-للنشر الآلي: أضف السر `FIREBASE_SERVICE_ACCOUNT` (محتوى ملف JSON كاملًا) في
+للنشر الآلي: أضف السر `KEY_FI` (محتوى ملف JSON كاملًا) في
 `Settings → Secrets and variables → Actions`، ثم شغّل وركفلو **Deploy to Firebase**.
 التفاصيل والصلاحيات المطلوبة (IAM) والتدوير: [`docs/FIREBASE_DEPLOY_SECRET.md`](docs/FIREBASE_DEPLOY_SECRET.md).
 

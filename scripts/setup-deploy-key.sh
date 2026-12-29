@@ -21,7 +21,7 @@ set -euo pipefail
 EXPECTED_PROJECT="zest-delivery-97e51"
 KEY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/zest-delivery"
 KEY_PATH="$KEY_DIR/firebase-deploy-key.json"
-SECRET_NAME="FIREBASE_SERVICE_ACCOUNT"
+SECRET_NAME="${FIREBASE_SECRET_NAME:-KEY_FI}"
 REPO="${GITHUB_REPO:-lahdnyazan1-create/delivery-app}"
 
 red()  { printf '\033[31m%s\033[0m\n' "$*"; }
@@ -128,7 +128,7 @@ gcloud iam service-accounts keys create nueva-key.json \
 #
 # 2) ثبّته وحدّث السر في GitHub:
 scripts/setup-deploy-key.sh install nueva-key.json
-gh secret set FIREBASE_SERVICE_ACCOUNT --repo lahdnyazan1-create/delivery-app < nueva-key.json
+gh secret set KEY_FI --repo lahdnyazan1-create/delivery-app < nueva-key.json
 rm -f nueva-key.json
 #
 # 3) احذف المفتاح القديم:

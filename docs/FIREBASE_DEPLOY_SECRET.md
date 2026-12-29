@@ -11,9 +11,9 @@
 
 | الحاجة | الآلية |
 |---|---|
-| النشر من GitHub Actions | سر باسم `FIREBASE_SERVICE_ACCOUNT` يحوي ملف JSON كاملًا |
+| النشر من GitHub Actions | سر باسم `KEY_FI` يحوي ملف JSON كاملًا |
 | النشر من جهازك | `GOOGLE_APPLICATION_CREDENTIALS` يشير إلى ملف بصلاحيات `600` خارج المستودع |
-| اسم المفتاح/السر في CI | `FIREBASE_SERVICE_ACCOUNT` |
+| اسم المفتاح/السر في CI | `KEY_FI` |
 | سكربت المساعدة | `scripts/setup-deploy-key.sh` |
 | الوركفلو | `.github/workflows/deploy.yml` |
 
@@ -23,13 +23,13 @@
 
 ### الطريقة أ — من الواجهة
 1. افتح: `https://github.com/lahdnyazan1-create/delivery-app/settings/secrets/actions/new`
-2. الاسم: `FIREBASE_SERVICE_ACCOUNT`
+2. الاسم: `KEY_FI`
 3. القيمة: **محتوى ملف JSON كاملًا** (من `{` إلى `}`)
 4. Save
 
 ### الطريقة ب — بـ gh CLI
 ```bash
-gh secret set FIREBASE_SERVICE_ACCOUNT \
+gh secret set KEY_FI \
   --repo lahdnyazan1-create/delivery-app \
   < /path/to/zest-delivery-97e51-firebase-adminsdk-*.json
 ```
@@ -117,7 +117,7 @@ done
 gcloud iam service-accounts keys create firebase-deployer-key.json \
   --iam-account=$SA_EMAIL --project=$PROJECT
 
-gh secret set FIREBASE_SERVICE_ACCOUNT \
+gh secret set KEY_FI \
   --repo lahdnyazan1-create/delivery-app < firebase-deployer-key.json
 
 ./scripts/setup-deploy-key.sh install firebase-deployer-key.json
