@@ -22,6 +22,7 @@ import {
   orderBy,
   where,
   serverTimestamp,
+  getCountFromServer,
   type Unsubscribe,
 } from "firebase/firestore";
 import {
@@ -747,3 +748,22 @@ export const fetchRestaurantWallets = async (): Promise<any[]> => {
   const snap = await getDocs(collection(db, "restaurantWallets"));
   return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 };
+
+
+/**
+ * ✅ عدد المستخدمين بدور معيّن — عبر تجميع count() بلا قراءة المستندات
+ *    (تكلفة قراءة واحدة لكل 1000 مستند). الإدارة فقط تستطيع استدعاءها
+ *    لأن قواعد Firestore تسمح لها بقراءة مجموعة users؛ أي مستخدم آخر
+ *    سيحصل على خطأ صلاحيات تُترجم إلى null.
+ */
+export async function countUsersByRole(role: UserProfile["role"]): Promise<number | null> {
+  try {
+    const snap = await getCountFromServer(
+      query(collection(db, "users"), where("role", "==", role)),
+    );
+    return snap.data().count;
+  } catch (error) {
+    console.warn("countUsersByRole failed", error);
+    return null;
+  }
+}

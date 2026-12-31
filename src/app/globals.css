@@ -265,6 +265,61 @@
   }
 }
 
+/* ============================ نظام التصميم (Design System) ============================
+   طبقة مساعدة موحّدة فوق Tailwind: مقاسات نص، أسطح، فواصل، وحالات.
+   الهدف: ألا تُكتب نفس تركيبات الأصناف يدوياً في كل صفحة. */
+@layer components {
+  /* --- العناوين: سلّم واضح ومتّسق في كل الصفحات --- */
+  .ds-title-xl {
+    @apply text-2xl font-extrabold leading-tight tracking-tight text-foreground md:text-3xl;
+  }
+  .ds-title-lg {
+    @apply text-xl font-extrabold leading-tight text-foreground md:text-2xl;
+  }
+  .ds-title {
+    @apply text-base font-extrabold text-foreground;
+  }
+  .ds-subtitle {
+    @apply text-xs leading-relaxed text-foreground-muted;
+  }
+  .ds-caption {
+    @apply text-[10px] font-bold text-foreground-muted;
+  }
+
+  /* --- الأسطح: بديل موحّد لـ glass/rounded المتناثرة --- */
+  .ds-surface {
+    @apply rounded-2xl border border-glass-border bg-background-elevated/70 p-4;
+  }
+  .ds-surface-muted {
+    @apply rounded-xl bg-secondary/40 p-3;
+  }
+  .ds-divider {
+    @apply my-3 h-px w-full bg-glass-border;
+  }
+
+  /* --- صفوف القوائم القابلة للنقر --- */
+  .ds-row {
+    @apply flex items-center justify-between gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-foreground/5;
+  }
+
+  /* --- تمرير أنيق ومتناسق (خصوصاً في اللوحات) --- */
+  .ds-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--color-primary) / 0.35) transparent;
+  }
+  .ds-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .ds-scroll::-webkit-scrollbar-thumb {
+    background: rgb(var(--color-primary) / 0.3);
+    border-radius: 999px;
+  }
+  .ds-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
 /* ============================ تحسينات الثيم الفاتح ============================
    ألوان زاهية من ذيل Wind كانت مقروءة فوق الخلفية الداكنة فقط — فوق
    الخلفية الفاتحة تختفي (amber-400 أصفر فاتح، emerald-500 أخضر فاتح).
